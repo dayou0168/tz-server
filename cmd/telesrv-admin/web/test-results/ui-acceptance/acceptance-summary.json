@@ -1,0 +1,26 @@
+{
+  "private": {
+    "selected": "已选 3 条",
+    "media": [
+      "[图片] 图片说明",
+      "[音频]",
+      "[验收报告.pdf] 附件"
+    ],
+    "execute_status": "completed",
+    "pagination_cleared_selection": true,
+    "export_status": "completed",
+    "purge_phrase_required": "PURGE PRIVATE HISTORY"
+  },
+  "group": {
+    "selected": "已选 3 条",
+    "media": [
+      "[图片] 群图片",
+      "[视频]",
+      "[验收报告.pdf] 群文件"
+    ],
+    "preview_scope": "channel_pts_fanout",
+    "execute_status": "completed",
+    "export_status": "completed",
+    "purge_phrase_required": "PURGE CHANNEL HISTORY"
+  }
+}

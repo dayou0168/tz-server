@@ -1,0 +1,133 @@
+@media (max-width: 1120px) {
+  .shell {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    position: static;
+    height: auto;
+  }
+
+  .nav-list {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .sidebar-status {
+    display: none;
+  }
+
+  .overview-band,
+  .split-layout,
+  .account-create-layout,
+  .operation-row,
+  .raw-grid,
+  .message-selector-grid,
+  .message-selector-grid.single {
+    grid-template-columns: 1fr;
+  }
+
+  .action-dock {
+    position: static;
+  }
+
+  .account-create-review {
+    position: static;
+  }
+}
+
+@media (max-width: 760px) {
+  .content,
+  .topbar {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .command-grid,
+  .work-strip,
+  .overview-metrics,
+  .metric-row,
+  .summary-grid,
+  .command-steps {
+    grid-template-columns: 1fr;
+  }
+
+  .registration-policy,
+  .account-fields-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .registration-policy .btn {
+    justify-self: stretch;
+  }
+
+  .sidebar {
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .nav-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .topbar,
+  .page-title-row,
+  .entity-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  input,
+  .searchbox {
+    width: 100%;
+  }
+
+  .toolbar {
+    align-items: stretch;
+  }
+
+  .picker-row,
+  .selected-entity {
+    grid-template-columns: 1fr;
+  }
+
+  .deletion-semantics,
+  .export-range-grid,
+  .export-job {
+    grid-template-columns: 1fr;
+  }
+
+  .deletion-semantics > div {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .deletion-semantics > div:last-child { border-bottom: 0; }
+
+  .selection-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .selection-toolbar .selection-spacer { display: none; }
+
+  .private-conversation-row {
+    grid-template-columns: 22px minmax(0, 1fr) 18px;
+  }
+
+  .private-conversation-row > div:not(.private-conversation-identity) {
+    display: none;
+  }
+
+  .private-conversation-head,
+  .selected-conversation-banner {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .private-range-filter label,
+  .private-range-filter input,
+  .private-range-filter .btn,
+  .selected-conversation-banner > .btn {
+    width: 100%;
+  }
+}

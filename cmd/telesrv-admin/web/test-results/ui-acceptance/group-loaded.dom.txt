@@ -1,0 +1,160 @@
+- complementary:
+  - link "T telesrv 管理控制台":
+    - /url: /
+    - generic: T
+    - strong: telesrv
+    - generic: 管理控制台
+  - generic: 导航
+  - navigation "主导航":
+    - link "总览":
+      - /url: /
+      - generic: 总览
+    - link "账号":
+      - /url: /accounts
+      - generic: 账号
+    - link "超级群/频道":
+      - /url: /channels
+      - generic: 超级群/频道
+    - link "礼物目录":
+      - /url: /gifts
+      - generic: 礼物目录
+    - button "消息" [expanded]:
+      - generic: 消息
+    - link "私聊":
+      - /url: /messages/private
+      - generic: 私聊
+    - link "群聊":
+      - /url: /messages/groups
+      - generic: 群聊
+  - generic: 运行状态
+  - generic: 管理后台
+  - strong: 就绪
+  - generic: PG 读取
+  - strong: 只读
+  - generic: 写操作
+  - strong: 预演
+- banner:
+  - generic: 控制台 / 消息
+  - heading "消息审计" [level=1]
+  - group "Language":
+    - button "EN"
+    - button "中文" [pressed]
+    - button "RU"
+  - generic: 操作者：isolated-ui-tester
+  - button "退出":
+    - text: 退出
+- main:
+  - generic: 超级群 / 频道消息
+  - heading "群聊消息" [level=2]
+  - button "导出群聊记录":
+    - text: 导出群聊记录
+  - generic: 频道 / 群
+  - button "清除":
+    - text: 清除
+  - strong: 隔离验收群
+  - generic: "2001"
+  - generic: "@isolated_acceptance"
+  - textbox "搜索 channel_id / username / title"
+  - button "查询"
+  - button "2001 隔离验收群 @isolated_acceptance 认证":
+    - generic: "2001"
+    - strong: 隔离验收群
+    - generic: "@isolated_acceptance"
+    - generic: 认证
+  - textbox "before_date 游标"
+  - textbox "before_msg_id 游标"
+  - textbox "条数 <= 100": "100"
+  - button "加载记录" [active]:
+    - text: 加载记录
+  - button "下一页":
+    - text: 下一页
+  - generic: 当前页消息
+  - strong: "3"
+  - generic: 已选消息
+  - strong: "0"
+  - generic: 有媒体
+  - strong: "3"
+  - generic: 频道 / 群
+  - strong: 隔离验收群 (2001)
+  - region "群聊消息批量操作":
+    - checkbox "全选当前页"
+    - text: 全选当前页
+    - strong: 尚未选择消息
+    - generic: 群聊批删固定同步撤回
+    - button "删除选中消息" [disabled]:
+      - text: 删除选中消息
+  - generic "群聊删除语义说明":
+    - strong: 群聊同步撤回
+    - generic: 按频道消息机制更新 PTS 并向群成员扇出删除更新。
+    - strong: 群聊清历史
+    - generic: 逻辑删除匹配历史并发送群更新，后台留存仍在。
+    - strong: 物理彻底删除
+    - generic: 清理后台整段留存及派生索引，不发送伪装的私聊更新。
+  - text: 清整段群聊历史（软删除）
+  - textbox "max_message_id（留空为整段）"
+  - paragraph: 始终使用群/频道更新契约；不提供私聊“仅清本侧”。
+  - button "预演群聊清历史"
+  - text: 彻底删除整段群聊记录
+  - paragraph: 物理清理消息、频道更新、分发、回复转发、反应、媒体引用和读/搜索索引。
+  - button "高风险：彻底删除":
+    - text: 高风险：彻底删除
+  - table:
+    - rowgroup:
+      - row "选择 消息 ID 时间 发送方 From Peer PTS 浏览 状态 正文":
+        - columnheader "选择":
+          - generic: 选择
+        - columnheader "消息 ID"
+        - columnheader "时间"
+        - columnheader "发送方"
+        - columnheader "From Peer"
+        - columnheader "PTS"
+        - columnheader "浏览"
+        - columnheader "状态"
+        - columnheader "正文"
+        - columnheader
+    - rowgroup:
+      - row "选择群聊消息 11 11 2026/7/19 08:00:00 1001 channel:2001 21 2 存活 [图片] 群图片 详情":
+        - cell "选择群聊消息 11":
+          - checkbox "选择群聊消息 11"
+        - cell "11"
+        - cell "2026/7/19 08:00:00"
+        - cell "1001"
+        - cell "channel:2001"
+        - cell "21"
+        - cell "2"
+        - cell "存活":
+          - generic: 存活
+        - cell "[图片] 群图片"
+        - cell "详情":
+          - button "详情":
+            - text: 详情
+      - row "选择群聊消息 12 12 2026/7/19 08:01:00 1002 channel:2001 22 2 存活 [视频] 详情":
+        - cell "选择群聊消息 12":
+          - checkbox "选择群聊消息 12"
+        - cell "12"
+        - cell "2026/7/19 08:01:00"
+        - cell "1002"
+        - cell "channel:2001"
+        - cell "22"
+        - cell "2"
+        - cell "存活":
+          - generic: 存活
+        - cell "[视频]"
+        - cell "详情":
+          - button "详情":
+            - text: 详情
+      - row "选择群聊消息 13 13 2026/7/19 08:02:00 1001 channel:2001 23 2 存活 [验收报告.pdf] 群文件 详情":
+        - cell "选择群聊消息 13":
+          - checkbox "选择群聊消息 13"
+        - cell "13"
+        - cell "2026/7/19 08:02:00"
+        - cell "1001"
+        - cell "channel:2001"
+        - cell "23"
+        - cell "2"
+        - cell "存活":
+          - generic: 存活
+        - cell "[验收报告.pdf] 群文件"
+        - cell "详情":
+          - button "详情":
+            - text: 详情

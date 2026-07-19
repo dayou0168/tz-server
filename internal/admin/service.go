@@ -1,0 +1,1566 @@
+package admin
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/url"
+	"reflect"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"telesrv/internal/authpassword"
+	"telesrv/internal/domain"
+)
+
+const (
+	ActionSetAccountFrozen        = "account.set_frozen"
+	ActionCreateAccount           = "account.create"
+	ActionResetAccountPassword    = "account.reset_password"
+	ActionGrantPremium            = "account.grant_premium"
+	ActionGrantStars              = "account.grant_stars"
+	ActionSetVerified             = "account.set_verified"
+	ActionSetChannelVerified      = "channel.set_verified"
+	ActionRevokeSessions          = "account.revoke_sessions"
+	ActionDeletePrivateMessages   = "messages.delete_private_messages"
+	ActionDeletePrivateHistory    = "messages.delete_private_history"
+	ActionDeleteChannelMessages   = "messages.delete_channel_messages"
+	ActionDeleteChannelHistory    = "messages.delete_channel_history"
+	ActionImportStarGift          = "gifts.import"
+	ActionPublishGiftCollectibles = "gifts.collectibles.publish"
+	ActionSetStarGiftEnabled      = "gifts.set_enabled"
+	ActionSetStarGiftSortOrder    = "gifts.set_sort_order"
+
+	maxCommandIDLength       = 128
+	maxActorLength           = 128
+	maxReasonLength          = 1000
+	maxHistoryBatches        = 100
+	maxPremiumMonths         = 120
+	maxStarsGrant            = 1_000_000_000
+	maxFreezeAppealURLLength = 2048
+)
+
+type CommandRepository interface {
+	BeginCommand(ctx context.Context, cmd domain.AdminCommand) (domain.AdminCommand, bool, error)
+	FinishCommand(ctx context.Context, commandID string, status domain.AdminCommandStatus, resultJSON []byte, errorText string) (domain.AdminCommand, error)
+}
+
+type CommandLookup interface {
+	LookupCommand(ctx context.Context, commandID string) (domain.AdminCommand, bool, error)
+}
+
+type RestrictionStore interface {
+	GetAccountFreeze(ctx context.Context, userID int64) (domain.AccountFreeze, bool, error)
+	SetAccountFreeze(ctx context.Context, freeze domain.AccountFreeze) (domain.AccountFreeze, error)
+}
+
+type AuthService interface {
+	ListAuthorizations(ctx context.Context, userID int64) ([]domain.Authorization, error)
+	ResetAuthorization(ctx context.Context, userID, hash int64) (domain.Authorization, bool, error)
+	ResetAuthorizations(ctx context.Context, userID int64, keepAuthKeyID [8]byte) ([]domain.Authorization, error)
+}
+
+type AuthKeyRevoker interface {
+	RevokeAuthorizationAuthKey(ctx context.Context, authKeyID [8]byte, userID int64) error
+}
+
+type UsersService interface {
+	AdminUser(ctx context.Context, userID int64) (domain.User, bool, error)
+	GrantPremium(ctx context.Context, userID int64, months int) (domain.User, error)
+	SetVerified(ctx context.Context, userID int64, verified bool) (domain.User, error)
+}
+
+type AccountStore interface {
+	ByID(ctx context.Context, id int64) (domain.User, bool, error)
+	ByPhone(ctx context.Context, phone string) (domain.User, bool, error)
+	ByUsername(ctx context.Context, username string) (domain.User, bool, error)
+	CreateWithLoginPassword(ctx context.Context, user domain.User, passwordHash string, changedAt time.Time) (domain.User, error)
+	LoginPasswordByUserID(ctx context.Context, userID int64) (domain.LoginPassword, bool, error)
+	SetLoginPassword(ctx context.Context, userID int64, passwordHash string, changedAt time.Time) (domain.LoginPassword, bool, error)
+}
+
+type StarsService interface {
+	Credit(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, title, desc string) (domain.StarsBalance, error)
+}
+
+type StarsNotifier interface {
+	NotifyStarsBalanceChanged(ctx context.Context, balance domain.StarsBalance) error
+}
+
+type UserNotifier interface {
+	NotifyUserChanged(ctx context.Context, u domain.User) error
+}
+
+type ChannelsService interface {
+	GetChannelByID(ctx context.Context, channelID int64) (domain.Channel, error)
+	SetVerified(ctx context.Context, channelID int64, verified bool) (domain.Channel, error)
+}
+
+type ChannelMessagesService interface {
+	GetMessages(ctx context.Context, userID, channelID int64, ids []int) (domain.ChannelHistory, error)
+	GetHistory(ctx context.Context, userID int64, filter domain.ChannelHistoryFilter) (domain.ChannelHistory, error)
+	DeleteMessages(ctx context.Context, userID int64, req domain.DeleteChannelMessagesRequest) (domain.DeleteChannelMessagesResult, error)
+}
+
+type ChannelDeleteNotifier interface {
+	NotifyChannelMessagesDeleted(ctx context.Context, originUserID int64, result domain.DeleteChannelMessagesResult) error
+}
+
+type ChannelNotifier interface {
+	NotifyChannelChanged(ctx context.Context, ch domain.Channel) error
+}
+
+type MessagesService interface {
+	GetMessages(ctx context.Context, userID int64, ids []int) (domain.MessageList, error)
+	GetHistory(ctx context.Context, userID int64, filter domain.MessageFilter) (domain.MessageList, error)
+	DeleteMessages(ctx context.Context, userID int64, req domain.DeleteMessagesRequest) (domain.DeleteMessagesResult, error)
+	DeleteHistory(ctx context.Context, userID int64, req domain.DeleteHistoryRequest) (domain.DeleteMessagesResult, error)
+}
+
+type GiftsService interface {
+	PrepareAnimation(fileName string, data []byte) (domain.StarGiftAnimation, error)
+	CreateCatalogRevision(ctx context.Context, write domain.StarGiftCatalogWrite) (domain.StarGiftCatalogEntry, error)
+	SetCatalogEnabled(ctx context.Context, giftID int64, enabled bool) (bool, error)
+	SetCatalogSortOrder(ctx context.Context, giftID int64, sortOrder int) (bool, error)
+	AnimationJSON(ctx context.Context, giftID int64) ([]byte, bool, error)
+	CreateCollectibleRevision(ctx context.Context, write domain.StarGiftCollectibleWrite) (domain.StarGiftCollectibleRevision, error)
+	CollectiblePreview(ctx context.Context, giftID int64) (domain.StarGiftUpgradePreview, bool, error)
+	CollectibleAnimationJSON(ctx context.Context, giftID int64, kind domain.StarGiftCollectibleAttributeKind, attributeID int64) ([]byte, bool, error)
+}
+
+type Dependencies struct {
+	Commands        CommandRepository
+	Restrictions    RestrictionStore
+	Auth            AuthService
+	Revoker         AuthKeyRevoker
+	Users           UsersService
+	Accounts        AccountStore
+	Stars           StarsService
+	StarsNotifier   StarsNotifier
+	UserNotifier    UserNotifier
+	Channels        ChannelsService
+	ChannelNotifier ChannelNotifier
+	ChannelDeletes  ChannelDeleteNotifier
+	Messages        MessagesService
+	Gifts           GiftsService
+	Records         RecordsStore
+	BlobPurger      BlobPurger
+	Now             func() time.Time
+}
+
+type Service struct {
+	commands        CommandRepository
+	restrictions    RestrictionStore
+	auth            AuthService
+	revoker         AuthKeyRevoker
+	users           UsersService
+	accounts        AccountStore
+	stars           StarsService
+	starsNotifier   StarsNotifier
+	userNotifier    UserNotifier
+	channels        ChannelsService
+	channelNotifier ChannelNotifier
+	channelDeletes  ChannelDeleteNotifier
+	messages        MessagesService
+	gifts           GiftsService
+	records         RecordsStore
+	blobPurger      BlobPurger
+	now             func() time.Time
+}
+
+func NewService(deps Dependencies) *Service {
+	s := &Service{now: time.Now}
+	return s.Configure(deps)
+}
+
+func (s *Service) Configure(deps Dependencies) *Service {
+	if deps.Commands != nil {
+		s.commands = deps.Commands
+	}
+	if deps.Restrictions != nil {
+		s.restrictions = deps.Restrictions
+	}
+	if deps.Auth != nil {
+		s.auth = deps.Auth
+	}
+	if deps.Revoker != nil {
+		s.revoker = deps.Revoker
+	}
+	if deps.Users != nil {
+		s.users = deps.Users
+	}
+	if deps.Accounts != nil {
+		s.accounts = deps.Accounts
+	}
+	if deps.Stars != nil {
+		s.stars = deps.Stars
+	}
+	if deps.StarsNotifier != nil {
+		s.starsNotifier = deps.StarsNotifier
+	}
+	if deps.UserNotifier != nil {
+		s.userNotifier = deps.UserNotifier
+	}
+	if deps.Channels != nil {
+		s.channels = deps.Channels
+	}
+	if deps.ChannelNotifier != nil {
+		s.channelNotifier = deps.ChannelNotifier
+	}
+	if deps.ChannelDeletes != nil {
+		s.channelDeletes = deps.ChannelDeletes
+	}
+	if deps.Messages != nil {
+		s.messages = deps.Messages
+	}
+	if deps.Gifts != nil {
+		s.gifts = deps.Gifts
+	}
+	if deps.Records != nil {
+		s.records = deps.Records
+	}
+	if deps.BlobPurger != nil {
+		s.blobPurger = deps.BlobPurger
+	}
+	if deps.Now != nil {
+		s.now = deps.Now
+	}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	return s
+}
+
+type CommandMeta struct {
+	CommandID string `json:"command_id"`
+	Actor     string `json:"actor"`
+	Reason    string `json:"reason"`
+	DryRun    bool   `json:"dry_run"`
+}
+
+type CommandResult struct {
+	CommandID       string         `json:"command_id"`
+	Action          string         `json:"action"`
+	Status          string         `json:"status"`
+	AlreadyExecuted bool           `json:"already_executed"`
+	DryRun          bool           `json:"dry_run"`
+	TargetUserID    int64          `json:"target_user_id,omitempty"`
+	TargetPeer      domain.Peer    `json:"target_peer,omitempty"`
+	Message         string         `json:"message"`
+	Details         map[string]any `json:"details,omitempty"`
+	Error           string         `json:"error,omitempty"`
+}
+
+type ImportStarGiftRequest struct {
+	CommandMeta
+	GiftID       int64  `json:"gift_id,omitempty"`
+	Title        string `json:"title"`
+	Stars        int64  `json:"stars"`
+	ConvertStars int64  `json:"convert_stars"`
+	Enabled      bool   `json:"enabled"`
+	SortOrder    int    `json:"sort_order"`
+	FileName     string `json:"file_name"`
+	ContentSHA   string `json:"content_sha256"`
+	Data         []byte `json:"-"`
+}
+
+type SetStarGiftEnabledRequest struct {
+	CommandMeta
+	GiftID  int64 `json:"gift_id"`
+	Enabled bool  `json:"enabled"`
+}
+
+type SetStarGiftSortOrderRequest struct {
+	CommandMeta
+	GiftID    int64 `json:"gift_id"`
+	SortOrder int   `json:"sort_order"`
+}
+
+type StarGiftCollectibleAnimationUpload struct {
+	Name           string `json:"name"`
+	RarityPermille int    `json:"rarity_permille"`
+	SortOrder      int    `json:"sort_order"`
+	FileKey        string `json:"file_key"`
+	FileName       string `json:"file_name,omitempty"`
+	ContentSHA     string `json:"content_sha256,omitempty"`
+	Data           []byte `json:"-"`
+}
+
+type StarGiftCollectibleBackdropInput struct {
+	Name           string `json:"name"`
+	BackdropID     int    `json:"backdrop_id"`
+	CenterColor    int    `json:"center_color"`
+	EdgeColor      int    `json:"edge_color"`
+	PatternColor   int    `json:"pattern_color"`
+	TextColor      int    `json:"text_color"`
+	RarityPermille int    `json:"rarity_permille"`
+	SortOrder      int    `json:"sort_order"`
+}
+
+type PublishStarGiftCollectiblesRequest struct {
+	CommandMeta
+	GiftID       int64                                `json:"gift_id"`
+	UpgradeStars int64                                `json:"upgrade_stars"`
+	SupplyTotal  int                                  `json:"supply_total"`
+	SlugPrefix   string                               `json:"slug_prefix"`
+	Models       []StarGiftCollectibleAnimationUpload `json:"models"`
+	Patterns     []StarGiftCollectibleAnimationUpload `json:"patterns"`
+	Backdrops    []StarGiftCollectibleBackdropInput   `json:"backdrops"`
+}
+
+type SetAccountFrozenRequest struct {
+	CommandMeta
+	UserID    int64     `json:"user_id"`
+	Frozen    bool      `json:"frozen"`
+	Until     time.Time `json:"freeze_until,omitempty"`
+	AppealURL string    `json:"freeze_appeal_url,omitempty"`
+}
+
+type CreateAccountRequest struct {
+	CommandMeta
+	Phone               string `json:"phone"`
+	FirstName           string `json:"first_name"`
+	LastName            string `json:"last_name,omitempty"`
+	Username            string `json:"username,omitempty"`
+	Password            string `json:"-"`
+	PasswordFingerprint string `json:"password_fingerprint"`
+}
+
+func (s *Service) CreateAccount(ctx context.Context, req CreateAccountRequest) (CommandResult, error) {
+	req.Phone = domain.NormalizePhone(req.Phone)
+	req.FirstName = strings.TrimSpace(req.FirstName)
+	req.LastName = strings.TrimSpace(req.LastName)
+	req.Username = strings.TrimSpace(strings.TrimPrefix(req.Username, "@"))
+	if !domain.ValidPhone(req.Phone) {
+		return CommandResult{}, fmt.Errorf("phone is invalid")
+	}
+	if req.FirstName == "" || utf8.RuneCountInString(req.FirstName) > 64 || utf8.RuneCountInString(req.LastName) > 64 {
+		return CommandResult{}, domain.ErrFirstNameInvalid
+	}
+	if req.Username != "" && !validAdminUsername(req.Username) {
+		return CommandResult{}, domain.ErrUsernameInvalid
+	}
+	if err := authpassword.Validate(req.Password); err != nil {
+		return CommandResult{}, err
+	}
+	if strings.TrimSpace(req.PasswordFingerprint) == "" {
+		return CommandResult{}, fmt.Errorf("password fingerprint is required")
+	}
+	if s == nil || s.accounts == nil {
+		return CommandResult{}, fmt.Errorf("admin account store is not configured")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionCreateAccount, 0, domain.Peer{}, req, func() (CommandResult, error) {
+		if _, found, err := s.accounts.ByPhone(ctx, req.Phone); err != nil {
+			return CommandResult{}, err
+		} else if found {
+			return CommandResult{}, fmt.Errorf("ACCOUNT_EXISTS")
+		}
+		if req.Username != "" {
+			if _, found, err := s.accounts.ByUsername(ctx, req.Username); err != nil {
+				return CommandResult{}, err
+			} else if found {
+				return CommandResult{}, fmt.Errorf("ACCOUNT_EXISTS")
+			}
+		}
+		details := map[string]any{
+			"phone": req.Phone, "first_name": req.FirstName, "last_name": req.LastName,
+			"username": req.Username, "login_allowed": true, "registration_mode": "precreated_only",
+		}
+		if req.DryRun {
+			return CommandResult{Message: "account creation validated", Details: details}, nil
+		}
+		var raw [8]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return CommandResult{Details: details}, err
+		}
+		passwordHash, err := authpassword.Hash(req.Password)
+		if err != nil {
+			return CommandResult{Details: details}, err
+		}
+		created, err := s.accounts.CreateWithLoginPassword(ctx, domain.User{
+			AccessHash: int64(binary.LittleEndian.Uint64(raw[:])), Phone: req.Phone,
+			FirstName: req.FirstName, LastName: req.LastName, Username: req.Username,
+		}, passwordHash, s.now().UTC())
+		if err != nil {
+			return CommandResult{Details: details}, err
+		}
+		details["user_id"] = created.ID
+		return CommandResult{Message: "account created", Details: details}, nil
+	})
+}
+
+type ResetAccountPasswordRequest struct {
+	CommandMeta
+	UserID              int64  `json:"user_id"`
+	Password            string `json:"-"`
+	PasswordFingerprint string `json:"password_fingerprint"`
+}
+
+func (s *Service) ResetAccountPassword(ctx context.Context, req ResetAccountPasswordRequest) (CommandResult, error) {
+	if req.UserID <= 0 {
+		return CommandResult{}, fmt.Errorf("user_id is required")
+	}
+	if err := authpassword.Validate(req.Password); err != nil {
+		return CommandResult{}, err
+	}
+	if strings.TrimSpace(req.PasswordFingerprint) == "" {
+		return CommandResult{}, fmt.Errorf("password fingerprint is required")
+	}
+	if s == nil || s.accounts == nil {
+		return CommandResult{}, fmt.Errorf("admin account store is not configured")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionResetAccountPassword, req.UserID, domain.Peer{}, req, func() (CommandResult, error) {
+		if _, found, err := s.accounts.ByID(ctx, req.UserID); err != nil {
+			return CommandResult{}, err
+		} else if !found {
+			return CommandResult{}, fmt.Errorf("ACCOUNT_NOT_FOUND")
+		}
+		details := map[string]any{"user_id": req.UserID, "sessions_revoked": false}
+		if req.DryRun {
+			return CommandResult{Message: "password reset validated", Details: details}, nil
+		}
+		hash, err := authpassword.Hash(req.Password)
+		if err != nil {
+			return CommandResult{Details: details}, err
+		}
+		changed, found, err := s.accounts.SetLoginPassword(ctx, req.UserID, hash, s.now().UTC())
+		if err != nil {
+			return CommandResult{Details: details}, err
+		}
+		if !found {
+			return CommandResult{Details: details}, fmt.Errorf("ACCOUNT_NOT_FOUND")
+		}
+		details["password_changed_at"] = changed.ChangedAt.UTC().Format(time.RFC3339)
+		details["password_version"] = changed.Version
+		return CommandResult{Message: "password reset", Details: details}, nil
+	})
+}
+
+func validAdminUsername(username string) bool {
+	if len(username) < 5 || len(username) > 32 {
+		return false
+	}
+	for i := range username {
+		c := username[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (i > 0 && c >= '0' && c <= '9') || (i > 0 && c == '_') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+type GrantPremiumRequest struct {
+	CommandMeta
+	UserID int64 `json:"user_id"`
+	Months int   `json:"months"`
+}
+
+type GrantStarsRequest struct {
+	CommandMeta
+	UserID int64 `json:"user_id"`
+	Amount int64 `json:"amount"`
+}
+
+type SetVerifiedRequest struct {
+	CommandMeta
+	UserID   int64 `json:"user_id"`
+	Verified bool  `json:"verified"`
+}
+
+type SetChannelVerifiedRequest struct {
+	CommandMeta
+	ChannelID int64 `json:"channel_id"`
+	Verified  bool  `json:"verified"`
+}
+
+type RevokeSessionsRequest struct {
+	CommandMeta
+	UserID    int64 `json:"user_id"`
+	Hash      int64 `json:"hash,omitempty"`
+	KeepHash  int64 `json:"keep_hash,omitempty"`
+	RevokeAll bool  `json:"revoke_all,omitempty"`
+}
+
+type DeletePrivateMessagesRequest struct {
+	CommandMeta
+	OwnerUserID int64       `json:"owner_user_id"`
+	Peer        domain.Peer `json:"peer"`
+	IDs         []int       `json:"ids"`
+	Revoke      bool        `json:"revoke"`
+}
+
+type DeletePrivateHistoryRequest struct {
+	CommandMeta
+	OwnerUserID int64       `json:"owner_user_id"`
+	Peer        domain.Peer `json:"peer"`
+	MaxID       int         `json:"max_id,omitempty"`
+	MinDate     int         `json:"min_date,omitempty"`
+	MaxDate     int         `json:"max_date,omitempty"`
+	JustClear   bool        `json:"just_clear,omitempty"`
+	Revoke      bool        `json:"revoke"`
+	MaxBatches  int         `json:"max_batches,omitempty"`
+}
+
+type DeleteChannelMessagesRequest struct {
+	CommandMeta
+	ChannelID int64 `json:"channel_id"`
+	IDs       []int `json:"ids"`
+	Revoke    bool  `json:"revoke"`
+}
+
+type DeleteChannelHistoryRequest struct {
+	CommandMeta
+	ChannelID int64 `json:"channel_id"`
+	MaxID     int   `json:"max_id,omitempty"`
+	MinDate   int   `json:"min_date,omitempty"`
+	MaxDate   int   `json:"max_date,omitempty"`
+}
+
+// AccountFreeze returns the durable account-level freeze state. A missing row
+// is the only non-frozen default; invalid active rows are rejected by the
+// store/schema instead of normalized on read.
+func (s *Service) AccountFreeze(ctx context.Context, userID int64) (domain.AccountFreeze, bool, error) {
+	if s == nil || s.restrictions == nil || userID == 0 {
+		return domain.AccountFreeze{}, false, nil
+	}
+	freeze, found, err := s.restrictions.GetAccountFreeze(ctx, userID)
+	if err != nil || !found {
+		return freeze, found, err
+	}
+	if err := validateAccountFreeze(freeze); err != nil {
+		return domain.AccountFreeze{}, false, fmt.Errorf("invalid durable account freeze for user %d: %w", userID, err)
+	}
+	return freeze, true, nil
+}
+
+func validateAccountFreeze(freeze domain.AccountFreeze) error {
+	if !freeze.Frozen {
+		if !freeze.Since.IsZero() || !freeze.Until.IsZero() || freeze.AppealURL != "" {
+			return fmt.Errorf("inactive freeze retains client-visible state")
+		}
+		return nil
+	}
+	if freeze.Since.IsZero() || freeze.Until.IsZero() || !freeze.Until.After(freeze.Since) ||
+		freeze.Since.Unix() <= 0 || freeze.Until.Unix() > math.MaxInt32 {
+		return fmt.Errorf("active freeze has invalid since/until")
+	}
+	if len(freeze.AppealURL) > maxFreezeAppealURLLength {
+		return fmt.Errorf("active freeze appeal URL is too long")
+	}
+	parsed, err := url.ParseRequestURI(freeze.AppealURL)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return fmt.Errorf("active freeze has invalid appeal URL")
+	}
+	return nil
+}
+
+func (s *Service) CanSendMessages(ctx context.Context, userID int64) error {
+	freeze, found, err := s.AccountFreeze(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if found && freeze.Frozen {
+		return domain.ErrUserFrozen
+	}
+	return nil
+}
+
+func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequest) (CommandResult, error) {
+	if req.UserID <= 0 {
+		return CommandResult{}, fmt.Errorf("user_id is required")
+	}
+	if s == nil || s.restrictions == nil {
+		return CommandResult{}, fmt.Errorf("admin restriction store is not configured")
+	}
+	now := s.now().UTC()
+	appealURL := strings.TrimSpace(req.AppealURL)
+	if req.Frozen {
+		if req.Until.IsZero() || req.Until.Unix() > math.MaxInt32 {
+			return CommandResult{}, fmt.Errorf("freeze_until must be a non-zero int32 Unix timestamp")
+		}
+		if len(appealURL) > maxFreezeAppealURLLength {
+			return CommandResult{}, fmt.Errorf("freeze_appeal_url must be <= %d bytes", maxFreezeAppealURLLength)
+		}
+		parsed, err := url.ParseRequestURI(appealURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return CommandResult{}, fmt.Errorf("freeze_appeal_url must be an absolute HTTP(S) URL")
+		}
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionSetAccountFrozen, req.UserID, domain.Peer{}, req, func() (CommandResult, error) {
+		// Keep this time-relative check inside runCommand: a completed command ID
+		// must remain replayable after its deadline, while a new stale request is
+		// recorded as failed and cannot mutate the restriction row.
+		if req.Frozen && !req.Until.After(now) {
+			return CommandResult{}, fmt.Errorf("freeze_until must be in the future")
+		}
+		prev, found, err := s.restrictions.GetAccountFreeze(ctx, req.UserID)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		next := domain.AccountFreeze{
+			UserID:    req.UserID,
+			Frozen:    req.Frozen,
+			Reason:    req.Reason,
+			Actor:     req.Actor,
+			CommandID: req.CommandID,
+		}
+		if req.Frozen {
+			next.Since = now
+			if found && prev.Frozen {
+				next.Since = prev.Since
+			}
+			next.Until = req.Until.UTC()
+			next.AppealURL = appealURL
+			if !next.Until.After(next.Since) {
+				return CommandResult{}, fmt.Errorf("freeze_until must be after freeze_since")
+			}
+		}
+		wouldChange := !found || prev.Frozen != next.Frozen ||
+			!prev.Since.Equal(next.Since) || !prev.Until.Equal(next.Until) ||
+			prev.AppealURL != next.AppealURL
+		details := map[string]any{
+			"previous_frozen": found && prev.Frozen,
+			"new_frozen":      req.Frozen,
+			"would_change":    wouldChange,
+		}
+		if req.Frozen {
+			details["freeze_since"] = next.Since.Format(time.RFC3339)
+			details["freeze_until"] = next.Until.Format(time.RFC3339)
+			details["freeze_appeal_url"] = next.AppealURL
+		}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		updated, err := s.restrictions.SetAccountFreeze(ctx, next)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details["updated_at"] = updated.UpdatedAt.UTC().Format(time.RFC3339)
+		return CommandResult{Message: "account freeze updated", Details: details}, nil
+	})
+}
+
+func (s *Service) GrantPremium(ctx context.Context, req GrantPremiumRequest) (CommandResult, error) {
+	if req.UserID <= 0 {
+		return CommandResult{}, fmt.Errorf("user_id is required")
+	}
+	if req.Months < 0 || req.Months > maxPremiumMonths {
+		return CommandResult{}, fmt.Errorf("months must be between 0 and %d", maxPremiumMonths)
+	}
+	if s == nil || s.users == nil {
+		return CommandResult{}, fmt.Errorf("admin user dependency is not configured")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionGrantPremium, req.UserID, domain.Peer{}, req, func() (CommandResult, error) {
+		u, found, err := s.users.AdminUser(ctx, req.UserID)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		if !found {
+			return CommandResult{}, domain.ErrUserNotFound
+		}
+		if u.Bot {
+			return CommandResult{}, domain.ErrPremiumBotUnsupported
+		}
+		details := premiumCommandDetails(u, req.Months, s.now())
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		updated, err := s.users.GrantPremium(ctx, req.UserID, req.Months)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details["updated_premium_until"] = updated.PremiumUntil
+		details["updated_premium_active"] = updated.PremiumActiveAt(s.now().Unix())
+		if err := s.notifyUserChanged(ctx, updated); err != nil {
+			details["notify_error"] = err.Error()
+		}
+		msg := "premium updated"
+		if req.Months == 0 {
+			msg = "premium cleared"
+		}
+		return CommandResult{Message: msg, Details: details}, nil
+	})
+}
+
+func (s *Service) GrantStars(ctx context.Context, req GrantStarsRequest) (CommandResult, error) {
+	if req.UserID <= 0 {
+		return CommandResult{}, fmt.Errorf("user_id is required")
+	}
+	if req.Amount <= 0 || req.Amount > maxStarsGrant {
+		return CommandResult{}, fmt.Errorf("amount must be between 1 and %d", maxStarsGrant)
+	}
+	if s == nil || s.users == nil || s.stars == nil {
+		return CommandResult{}, fmt.Errorf("admin stars dependencies are not configured")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionGrantStars, req.UserID, domain.Peer{}, req, func() (CommandResult, error) {
+		u, found, err := s.users.AdminUser(ctx, req.UserID)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		if !found {
+			return CommandResult{}, domain.ErrUserNotFound
+		}
+		details := map[string]any{
+			"amount":       req.Amount,
+			"username":     u.Username,
+			"phone":        u.Phone,
+			"would_credit": true,
+		}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		balance, err := s.stars.Credit(ctx, req.UserID, req.Amount, domain.StarsReasonAdjust, domain.Peer{}, "Admin Stars grant", req.Reason)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details["updated_balance"] = balance.Balance
+		details["starting_grant_applied"] = balance.Granted
+		if err := s.notifyStarsBalanceChanged(ctx, balance); err != nil {
+			details["notify_error"] = err.Error()
+		}
+		return CommandResult{Message: "stars granted", Details: details}, nil
+	})
+}
+
+func (s *Service) SetVerified(ctx context.Context, req SetVerifiedRequest) (CommandResult, error) {
+	if req.UserID <= 0 {
+		return CommandResult{}, fmt.Errorf("user_id is required")
+	}
+	if s == nil || s.users == nil {
+		return CommandResult{}, fmt.Errorf("admin user dependency is not configured")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionSetVerified, req.UserID, domain.Peer{}, req, func() (CommandResult, error) {
+		u, found, err := s.users.AdminUser(ctx, req.UserID)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		if !found {
+			return CommandResult{}, domain.ErrUserNotFound
+		}
+		details := map[string]any{
+			"previous_verified": u.Verified,
+			"new_verified":      req.Verified,
+			"would_change":      u.Verified != req.Verified,
+		}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		updated, err := s.users.SetVerified(ctx, req.UserID, req.Verified)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details["updated_verified"] = updated.Verified
+		if err := s.notifyUserChanged(ctx, updated); err != nil {
+			details["notify_error"] = err.Error()
+		}
+		return CommandResult{Message: "verified updated", Details: details}, nil
+	})
+}
+
+func (s *Service) SetChannelVerified(ctx context.Context, req SetChannelVerifiedRequest) (CommandResult, error) {
+	if req.ChannelID <= 0 {
+		return CommandResult{}, fmt.Errorf("channel_id is required")
+	}
+	if s == nil || s.channels == nil {
+		return CommandResult{}, fmt.Errorf("admin channel dependency is not configured")
+	}
+	target := domain.Peer{Type: domain.PeerTypeChannel, ID: req.ChannelID}
+	return s.runCommand(ctx, req.CommandMeta, ActionSetChannelVerified, 0, target, req, func() (CommandResult, error) {
+		ch, err := s.channels.GetChannelByID(ctx, req.ChannelID)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		if ch.Monoforum || (!ch.Broadcast && !ch.Megagroup) {
+			return CommandResult{}, domain.ErrChannelInvalid
+		}
+		details := map[string]any{
+			"title":             ch.Title,
+			"username":          ch.Username,
+			"broadcast":         ch.Broadcast,
+			"megagroup":         ch.Megagroup,
+			"previous_verified": ch.Verified,
+			"new_verified":      req.Verified,
+			"would_change":      ch.Verified != req.Verified,
+		}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		updated, err := s.channels.SetVerified(ctx, req.ChannelID, req.Verified)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details["updated_verified"] = updated.Verified
+		if err := s.notifyChannelChanged(ctx, updated); err != nil {
+			details["notify_error"] = err.Error()
+		}
+		return CommandResult{Message: "channel verified updated", Details: details}, nil
+	})
+}
+
+func (s *Service) RevokeSessions(ctx context.Context, req RevokeSessionsRequest) (CommandResult, error) {
+	if req.UserID <= 0 {
+		return CommandResult{}, fmt.Errorf("user_id is required")
+	}
+	if s == nil || s.auth == nil || s.revoker == nil {
+		return CommandResult{}, fmt.Errorf("admin auth dependencies are not configured")
+	}
+	if (req.Hash == 0 && req.KeepHash == 0 && !req.RevokeAll) || (req.Hash != 0 && (req.KeepHash != 0 || req.RevokeAll)) {
+		return CommandResult{}, fmt.Errorf("choose one revoke mode")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionRevokeSessions, req.UserID, domain.Peer{}, req, func() (CommandResult, error) {
+		items, err := s.auth.ListAuthorizations(ctx, req.UserID)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		targets, keep, err := revokeTargets(items, req)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details := map[string]any{
+			"target_hashes": authorizationHashes(targets),
+			"target_count":  len(targets),
+			"keep_hash":     keep.Hash,
+		}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		var revoked []domain.Authorization
+		if req.Hash != 0 {
+			deleted, found, err := s.auth.ResetAuthorization(ctx, req.UserID, req.Hash)
+			if err != nil {
+				return CommandResult{}, err
+			}
+			if found {
+				revoked = append(revoked, deleted)
+			}
+		} else {
+			deleted, err := s.auth.ResetAuthorizations(ctx, req.UserID, keep.AuthKeyID)
+			if err != nil {
+				return CommandResult{}, err
+			}
+			revoked = append(revoked, deleted...)
+		}
+		for _, a := range revoked {
+			if err := s.revoker.RevokeAuthorizationAuthKey(ctx, a.AuthKeyID, req.UserID); err != nil {
+				return CommandResult{}, err
+			}
+		}
+		details["revoked_hashes"] = authorizationHashes(revoked)
+		details["revoked_count"] = len(revoked)
+		return CommandResult{Message: "sessions revoked", Details: details}, nil
+	})
+}
+
+func (s *Service) DeletePrivateMessages(ctx context.Context, req DeletePrivateMessagesRequest) (CommandResult, error) {
+	ids, err := normalizeIDs(req.IDs)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	req.IDs = ids
+	if req.OwnerUserID <= 0 || req.Peer.Type != domain.PeerTypeUser || req.Peer.ID <= 0 {
+		return CommandResult{}, fmt.Errorf("owner_user_id and user peer are required")
+	}
+	if s == nil || s.messages == nil {
+		return CommandResult{}, fmt.Errorf("admin message dependency is not configured")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionDeletePrivateMessages, req.OwnerUserID, req.Peer, req, func() (CommandResult, error) {
+		list, err := s.messages.GetMessages(ctx, req.OwnerUserID, req.IDs)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		found, missing, err := validatePrivateMessageSelection(req.OwnerUserID, req.Peer, req.IDs, list.Messages)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details := map[string]any{
+			"requested_ids": req.IDs,
+			"found_ids":     found,
+			"missing_ids":   missing,
+			"revoke":        req.Revoke,
+		}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		if len(missing) > 0 {
+			return CommandResult{}, fmt.Errorf("messages not found for owner/peer: %v", missing)
+		}
+		res, err := s.messages.DeleteMessages(ctx, req.OwnerUserID, domain.DeleteMessagesRequest{
+			OwnerUserID: req.OwnerUserID,
+			IDs:         req.IDs,
+			Revoke:      req.Revoke,
+			Date:        int(s.now().Unix()),
+		})
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details["deleted"] = summarizeDeleteResult(res)
+		details["changed"] = res.Changed()
+		return CommandResult{Message: "messages deleted", Details: details}, nil
+	})
+}
+
+func (s *Service) DeletePrivateHistory(ctx context.Context, req DeletePrivateHistoryRequest) (CommandResult, error) {
+	if req.OwnerUserID <= 0 || req.Peer.Type != domain.PeerTypeUser || req.Peer.ID <= 0 {
+		return CommandResult{}, fmt.Errorf("owner_user_id and user peer are required")
+	}
+	if req.MaxID < 0 || req.MaxID > domain.MaxMessageBoxID || req.MinDate < 0 || req.MaxDate < 0 {
+		return CommandResult{}, domain.ErrMessageIDInvalid
+	}
+	if req.MaxBatches <= 0 {
+		req.MaxBatches = 10
+	}
+	if req.MaxBatches > maxHistoryBatches {
+		return CommandResult{}, fmt.Errorf("max_batches exceeds %d", maxHistoryBatches)
+	}
+	if s == nil || s.messages == nil {
+		return CommandResult{}, fmt.Errorf("admin message dependency is not configured")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionDeletePrivateHistory, req.OwnerUserID, req.Peer, req, func() (CommandResult, error) {
+		preview, err := s.messages.GetHistory(ctx, req.OwnerUserID, domain.MessageFilter{
+			HasPeer:        true,
+			Peer:           req.Peer,
+			MaxID:          req.MaxID,
+			Limit:          50,
+			NeedTotalCount: true,
+		})
+		if err != nil {
+			return CommandResult{}, err
+		}
+		details := map[string]any{
+			"preview_ids":       messageIDs(preview.Messages),
+			"preview_count":     len(preview.Messages),
+			"matched_count":     preview.Count,
+			"batch_limit":       domain.MaxDeleteHistoryBatch,
+			"max_batches":       req.MaxBatches,
+			"revoke":            req.Revoke,
+			"just_clear":        req.JustClear,
+			"date_range_filter": req.MinDate != 0 || req.MaxDate != 0,
+		}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		totalDeleted := 0
+		ownerBatches := make([]any, 0, req.MaxBatches)
+		offset := 0
+		for batch := 0; batch < req.MaxBatches; batch++ {
+			res, err := s.messages.DeleteHistory(ctx, req.OwnerUserID, domain.DeleteHistoryRequest{
+				OwnerUserID: req.OwnerUserID,
+				Peer:        req.Peer,
+				MaxID:       req.MaxID,
+				MinDate:     req.MinDate,
+				MaxDate:     req.MaxDate,
+				JustClear:   req.JustClear,
+				Revoke:      req.Revoke,
+				Date:        int(s.now().Unix()),
+			})
+			if err != nil {
+				return CommandResult{}, err
+			}
+			self := res.Self()
+			totalDeleted += len(self.MessageIDs)
+			ownerBatches = append(ownerBatches, summarizeDeleteResult(res)...)
+			offset = res.Offset
+			if res.Offset == 0 {
+				break
+			}
+		}
+		details["deleted_count"] = totalDeleted
+		details["deleted"] = ownerBatches
+		details["has_more"] = offset != 0
+		msg := "history deleted"
+		if offset != 0 {
+			msg = "history partially deleted; run another command to continue"
+		}
+		return CommandResult{Message: msg, Details: details}, nil
+	})
+}
+
+func (s *Service) DeleteChannelMessages(ctx context.Context, req DeleteChannelMessagesRequest) (CommandResult, error) {
+	ids, err := normalizeIDs(req.IDs)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	req.IDs = ids
+	if req.ChannelID <= 0 || !req.Revoke {
+		return CommandResult{}, fmt.Errorf("channel_id and revoke=true are required")
+	}
+	if s == nil || s.channels == nil {
+		return CommandResult{}, fmt.Errorf("admin channel dependency is not configured")
+	}
+	channelMessages, ok := s.channels.(ChannelMessagesService)
+	if !ok {
+		return CommandResult{}, fmt.Errorf("admin channel message dependency is not configured")
+	}
+	target := domain.Peer{Type: domain.PeerTypeChannel, ID: req.ChannelID}
+	return s.runCommand(ctx, req.CommandMeta, ActionDeleteChannelMessages, 0, target, req, func() (CommandResult, error) {
+		ch, err := s.channels.GetChannelByID(ctx, req.ChannelID)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		list, err := channelMessages.GetMessages(ctx, ch.CreatorUserID, req.ChannelID, req.IDs)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		foundSet := make(map[int]struct{}, len(list.Messages))
+		for _, message := range list.Messages {
+			if message.ID > 0 {
+				foundSet[message.ID] = struct{}{}
+			}
+		}
+		found, missing := make([]int, 0, len(req.IDs)), make([]int, 0)
+		for _, id := range req.IDs {
+			if _, ok := foundSet[id]; ok {
+				found = append(found, id)
+			} else {
+				missing = append(missing, id)
+			}
+		}
+		details := map[string]any{"channel_id": req.ChannelID, "requested_ids": req.IDs, "found_ids": found, "missing_ids": missing, "revoke": true}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		if len(missing) > 0 {
+			return CommandResult{}, fmt.Errorf("messages not found in channel: %v", missing)
+		}
+		res, err := channelMessages.DeleteMessages(ctx, ch.CreatorUserID, domain.DeleteChannelMessagesRequest{
+			UserID: ch.CreatorUserID, ChannelID: req.ChannelID, IDs: req.IDs, Date: int(s.now().Unix()),
+		})
+		if err != nil {
+			return CommandResult{}, err
+		}
+		if s.channelDeletes != nil {
+			if err := s.channelDeletes.NotifyChannelMessagesDeleted(ctx, ch.CreatorUserID, res); err != nil {
+				details["notify_error"] = err.Error()
+			}
+		}
+		details["deleted_ids"] = res.DeletedIDs
+		details["affected"] = len(res.DeletedIDs)
+		return CommandResult{Message: "channel messages deleted", Details: details}, nil
+	})
+}
+
+func (s *Service) DeleteChannelHistory(ctx context.Context, req DeleteChannelHistoryRequest) (CommandResult, error) {
+	if req.ChannelID <= 0 || req.MaxID < 0 || req.MaxID > domain.MaxMessageBoxID || req.MinDate < 0 || req.MaxDate < 0 {
+		return CommandResult{}, domain.ErrMessageIDInvalid
+	}
+	if req.MinDate != 0 && req.MaxDate != 0 && req.MinDate > req.MaxDate {
+		return CommandResult{}, fmt.Errorf("min_date must not exceed max_date")
+	}
+	if s == nil || s.channels == nil {
+		return CommandResult{}, fmt.Errorf("admin channel dependency is not configured")
+	}
+	channelMessages, ok := s.channels.(ChannelMessagesService)
+	if !ok {
+		return CommandResult{}, fmt.Errorf("admin channel message dependency is not configured")
+	}
+	target := domain.Peer{Type: domain.PeerTypeChannel, ID: req.ChannelID}
+	return s.runCommand(ctx, req.CommandMeta, ActionDeleteChannelHistory, 0, target, req, func() (CommandResult, error) {
+		ch, err := s.channels.GetChannelByID(ctx, req.ChannelID)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		preview, err := channelMessages.GetHistory(ctx, ch.CreatorUserID, domain.ChannelHistoryFilter{
+			ChannelID: req.ChannelID, MaxID: req.MaxID, MinDate: req.MinDate, MaxDate: req.MaxDate, Limit: 100,
+		})
+		if err != nil {
+			return CommandResult{}, err
+		}
+		ids := make([]int, 0, len(preview.Messages))
+		for _, message := range preview.Messages {
+			ids = append(ids, message.ID)
+		}
+		details := map[string]any{"channel_id": req.ChannelID, "matched_count": preview.Count, "preview_ids": ids, "preview_truncated": preview.Count > len(ids)}
+		if req.DryRun {
+			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		total := 0
+		for {
+			batch, err := channelMessages.GetHistory(ctx, ch.CreatorUserID, domain.ChannelHistoryFilter{
+				ChannelID: req.ChannelID, MaxID: req.MaxID, MinDate: req.MinDate, MaxDate: req.MaxDate, Limit: 100,
+			})
+			if err != nil {
+				return CommandResult{}, err
+			}
+			if len(batch.Messages) == 0 {
+				break
+			}
+			batchIDs := make([]int, 0, len(batch.Messages))
+			for _, message := range batch.Messages {
+				batchIDs = append(batchIDs, message.ID)
+			}
+			res, err := channelMessages.DeleteMessages(ctx, ch.CreatorUserID, domain.DeleteChannelMessagesRequest{
+				UserID: ch.CreatorUserID, ChannelID: req.ChannelID, IDs: batchIDs, Date: int(s.now().Unix()),
+			})
+			if err != nil {
+				return CommandResult{}, err
+			}
+			total += len(res.DeletedIDs)
+			if s.channelDeletes != nil {
+				if err := s.channelDeletes.NotifyChannelMessagesDeleted(ctx, ch.CreatorUserID, res); err != nil {
+					details["notify_error"] = err.Error()
+				}
+			}
+			if len(res.DeletedIDs) == 0 {
+				break
+			}
+		}
+		details["affected"] = total
+		return CommandResult{Message: "channel history deleted", Details: details}, nil
+	})
+}
+
+func (s *Service) ImportStarGift(ctx context.Context, req ImportStarGiftRequest) (CommandResult, error) {
+	if s == nil || s.gifts == nil {
+		return CommandResult{}, fmt.Errorf("star gift service is not configured")
+	}
+	if req.GiftID < 0 || req.Stars <= 0 || req.ConvertStars < 0 || req.ConvertStars > req.Stars ||
+		req.SortOrder < math.MinInt32 || req.SortOrder > math.MaxInt32 ||
+		len([]rune(strings.TrimSpace(req.Title))) > domain.MaxStarGiftTitleRunes {
+		return CommandResult{}, domain.ErrStarGiftInvalid
+	}
+	animation, err := s.gifts.PrepareAnimation(req.FileName, req.Data)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	req.ContentSHA = hex.EncodeToString(animation.SHA256)
+	return s.runCommand(ctx, req.CommandMeta, ActionImportStarGift, 0, domain.Peer{}, req, func() (CommandResult, error) {
+		details := map[string]any{
+			"gift_id": req.GiftID, "title": strings.TrimSpace(req.Title), "stars": req.Stars,
+			"convert_stars": req.ConvertStars, "enabled": req.Enabled, "sort_order": req.SortOrder,
+			"source_format": animation.SourceFormat, "source_name": animation.SourceName,
+			"sha256": req.ContentSHA, "width": animation.Width, "height": animation.Height,
+			"frame_rate": animation.FrameRate, "compressed_bytes": len(animation.TGS), "json_bytes": len(animation.JSON),
+		}
+		if req.DryRun {
+			return CommandResult{Message: "star gift import validated", Details: details}, nil
+		}
+		entry, err := s.gifts.CreateCatalogRevision(ctx, domain.StarGiftCatalogWrite{
+			GiftID: req.GiftID, Title: req.Title, Stars: req.Stars, ConvertStars: req.ConvertStars,
+			Enabled: req.Enabled, SortOrder: req.SortOrder, Animation: animation,
+			Actor: req.Actor, CommandID: req.CommandID,
+		})
+		if err != nil {
+			return CommandResult{Details: details}, err
+		}
+		details["gift_id"] = entry.Gift.ID
+		details["revision_id"] = entry.Gift.RevisionID
+		details["revision"] = entry.Revision
+		return CommandResult{Message: "star gift imported", Details: details}, nil
+	})
+}
+
+func (s *Service) PublishStarGiftCollectibles(ctx context.Context, req PublishStarGiftCollectiblesRequest) (CommandResult, error) {
+	if s == nil || s.gifts == nil {
+		return CommandResult{}, fmt.Errorf("star gift service is not configured")
+	}
+	toAttributes := func(kind domain.StarGiftCollectibleAttributeKind, uploads []StarGiftCollectibleAnimationUpload) ([]domain.StarGiftCollectibleAttribute, error) {
+		attributes := make([]domain.StarGiftCollectibleAttribute, len(uploads))
+		for i := range uploads {
+			animation, err := s.gifts.PrepareAnimation(uploads[i].FileName, uploads[i].Data)
+			if err != nil {
+				return nil, fmt.Errorf("prepare %s %q: %w", kind, uploads[i].Name, err)
+			}
+			uploads[i].ContentSHA = hex.EncodeToString(animation.SHA256)
+			attributes[i] = domain.StarGiftCollectibleAttribute{
+				Kind: kind, Name: strings.TrimSpace(uploads[i].Name), RarityPermille: uploads[i].RarityPermille,
+				SortOrder: uploads[i].SortOrder, Animation: &animation,
+			}
+		}
+		return attributes, nil
+	}
+	models, err := toAttributes(domain.StarGiftCollectibleModel, req.Models)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	patterns, err := toAttributes(domain.StarGiftCollectiblePattern, req.Patterns)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	backdrops := make([]domain.StarGiftCollectibleAttribute, len(req.Backdrops))
+	for i, backdrop := range req.Backdrops {
+		backdrops[i] = domain.StarGiftCollectibleAttribute{
+			Kind: domain.StarGiftCollectibleBackdrop, Name: strings.TrimSpace(backdrop.Name), BackdropID: backdrop.BackdropID,
+			CenterColor: backdrop.CenterColor, EdgeColor: backdrop.EdgeColor, PatternColor: backdrop.PatternColor,
+			TextColor: backdrop.TextColor, RarityPermille: backdrop.RarityPermille, SortOrder: backdrop.SortOrder,
+		}
+	}
+	write := domain.StarGiftCollectibleWrite{
+		GiftID: req.GiftID, UpgradeStars: req.UpgradeStars, SupplyTotal: req.SupplyTotal,
+		SlugPrefix: strings.ToLower(strings.TrimSpace(req.SlugPrefix)), Models: models, Patterns: patterns, Backdrops: backdrops,
+		Actor: req.Actor, CommandID: req.CommandID,
+	}
+	if err := domain.ValidateStarGiftCollectibleDraft(write); err != nil {
+		return CommandResult{}, err
+	}
+	// Persist normalized content hashes in the command payload so retries with changed files are
+	// rejected by the shared idempotency boundary even though raw file bytes are not audit-logged.
+	for i := range req.Models {
+		req.Models[i].ContentSHA = hex.EncodeToString(models[i].Animation.SHA256)
+	}
+	for i := range req.Patterns {
+		req.Patterns[i].ContentSHA = hex.EncodeToString(patterns[i].Animation.SHA256)
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionPublishGiftCollectibles, 0, domain.Peer{}, req, func() (CommandResult, error) {
+		details := map[string]any{
+			"gift_id": req.GiftID, "upgrade_stars": req.UpgradeStars, "supply_total": req.SupplyTotal,
+			"slug_prefix": write.SlugPrefix, "models": collectibleUploadDetails(req.Models),
+			"patterns": collectibleUploadDetails(req.Patterns), "backdrops": len(req.Backdrops),
+		}
+		if req.DryRun {
+			return CommandResult{Message: "star gift collectible pool validated", Details: details}, nil
+		}
+		revision, err := s.gifts.CreateCollectibleRevision(ctx, write)
+		if err != nil {
+			return CommandResult{Details: details}, err
+		}
+		details["revision_id"] = revision.ID
+		details["revision"] = revision.Revision
+		details["published"] = revision.Published
+		return CommandResult{Message: "star gift collectible pool published", Details: details}, nil
+	})
+}
+
+func collectibleUploadDetails(uploads []StarGiftCollectibleAnimationUpload) []map[string]any {
+	details := make([]map[string]any, 0, len(uploads))
+	for _, upload := range uploads {
+		details = append(details, map[string]any{
+			"name": strings.TrimSpace(upload.Name), "rarity_permille": upload.RarityPermille,
+			"sort_order": upload.SortOrder, "source_name": upload.FileName, "sha256": upload.ContentSHA,
+		})
+	}
+	return details
+}
+
+func (s *Service) SetStarGiftEnabled(ctx context.Context, req SetStarGiftEnabledRequest) (CommandResult, error) {
+	if s == nil || s.gifts == nil || req.GiftID <= 0 {
+		return CommandResult{}, fmt.Errorf("valid star gift and service are required")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionSetStarGiftEnabled, 0, domain.Peer{}, req, func() (CommandResult, error) {
+		details := map[string]any{"gift_id": req.GiftID, "enabled": req.Enabled}
+		if req.DryRun {
+			return CommandResult{Message: "star gift state change validated", Details: details}, nil
+		}
+		changed, err := s.gifts.SetCatalogEnabled(ctx, req.GiftID, req.Enabled)
+		details["changed"] = changed
+		return CommandResult{Message: "star gift state updated", Details: details}, err
+	})
+}
+
+func (s *Service) SetStarGiftSortOrder(ctx context.Context, req SetStarGiftSortOrderRequest) (CommandResult, error) {
+	if s == nil || s.gifts == nil || req.GiftID <= 0 || req.SortOrder < math.MinInt32 || req.SortOrder > math.MaxInt32 {
+		return CommandResult{}, fmt.Errorf("valid star gift and service are required")
+	}
+	return s.runCommand(ctx, req.CommandMeta, ActionSetStarGiftSortOrder, 0, domain.Peer{}, req, func() (CommandResult, error) {
+		details := map[string]any{"gift_id": req.GiftID, "sort_order": req.SortOrder}
+		if req.DryRun {
+			return CommandResult{Message: "star gift order change validated", Details: details}, nil
+		}
+		changed, err := s.gifts.SetCatalogSortOrder(ctx, req.GiftID, req.SortOrder)
+		details["changed"] = changed
+		return CommandResult{Message: "star gift order updated", Details: details}, err
+	})
+}
+
+func (s *Service) StarGiftAnimation(ctx context.Context, giftID int64) ([]byte, bool, error) {
+	if s == nil || s.gifts == nil || giftID <= 0 {
+		return nil, false, nil
+	}
+	return s.gifts.AnimationJSON(ctx, giftID)
+}
+
+func (s *Service) StarGiftCollectibles(ctx context.Context, giftID int64) (domain.StarGiftUpgradePreview, bool, error) {
+	if s == nil || s.gifts == nil || giftID <= 0 {
+		return domain.StarGiftUpgradePreview{}, false, nil
+	}
+	return s.gifts.CollectiblePreview(ctx, giftID)
+}
+
+func (s *Service) StarGiftCollectibleAnimation(ctx context.Context, giftID int64, kind domain.StarGiftCollectibleAttributeKind, attributeID int64) ([]byte, bool, error) {
+	if s == nil || s.gifts == nil || giftID <= 0 || attributeID <= 0 {
+		return nil, false, nil
+	}
+	if kind != domain.StarGiftCollectibleModel && kind != domain.StarGiftCollectiblePattern {
+		return nil, false, domain.ErrStarGiftCollectibleInvalid
+	}
+	return s.gifts.CollectibleAnimationJSON(ctx, giftID, kind, attributeID)
+}
+
+func (s *Service) runCommand(ctx context.Context, meta CommandMeta, action string, targetUserID int64, targetPeer domain.Peer, request any, fn func() (CommandResult, error)) (CommandResult, error) {
+	if s == nil || s.commands == nil {
+		return CommandResult{}, fmt.Errorf("admin command store is not configured")
+	}
+	meta.CommandID = strings.TrimSpace(meta.CommandID)
+	meta.Actor = strings.TrimSpace(meta.Actor)
+	meta.Reason = strings.TrimSpace(meta.Reason)
+	if meta.CommandID == "" || len(meta.CommandID) > maxCommandIDLength {
+		return CommandResult{}, fmt.Errorf("command_id is required and must be <= %d bytes", maxCommandIDLength)
+	}
+	if meta.Actor == "" || len(meta.Actor) > maxActorLength {
+		return CommandResult{}, fmt.Errorf("actor is required and must be <= %d bytes", maxActorLength)
+	}
+	if meta.Reason == "" || len(meta.Reason) > maxReasonLength {
+		return CommandResult{}, fmt.Errorf("reason is required and must be <= %d bytes", maxReasonLength)
+	}
+	requestJSON, err := json.Marshal(request)
+	if err != nil {
+		return CommandResult{}, fmt.Errorf("marshal admin request: %w", err)
+	}
+	cmd, created, err := s.commands.BeginCommand(ctx, domain.AdminCommand{
+		CommandID:    meta.CommandID,
+		Actor:        meta.Actor,
+		Action:       action,
+		TargetUserID: targetUserID,
+		TargetPeer:   targetPeer,
+		DryRun:       meta.DryRun,
+		Reason:       meta.Reason,
+		RequestJSON:  requestJSON,
+		Status:       domain.AdminCommandRunning,
+		CreatedAt:    s.now(),
+	})
+	if err != nil {
+		return CommandResult{}, err
+	}
+	if !created {
+		if cmd.Action != action || cmd.DryRun != meta.DryRun || !sameJSON(cmd.RequestJSON, requestJSON) {
+			return CommandResult{CommandID: meta.CommandID, Action: action, Status: string(domain.AdminCommandFailed), Error: "COMMAND_ID_CONFLICT", Message: "command_id is already bound to a different request"}, fmt.Errorf("COMMAND_ID_CONFLICT")
+		}
+		return resultFromCommand(cmd), nil
+	}
+	result, opErr := fn()
+	result.CommandID = meta.CommandID
+	result.Action = action
+	result.DryRun = meta.DryRun
+	result.TargetUserID = targetUserID
+	result.TargetPeer = targetPeer
+	status := domain.AdminCommandCompleted
+	if opErr != nil {
+		status = domain.AdminCommandFailed
+		result.Status = string(status)
+		result.Error = opErr.Error()
+		if result.Message == "" {
+			result.Message = "command failed"
+		}
+	} else {
+		result.Status = string(status)
+	}
+	resultJSON, marshalErr := json.Marshal(result)
+	if marshalErr != nil {
+		return result, fmt.Errorf("marshal admin result: %w", marshalErr)
+	}
+	errorText := ""
+	if opErr != nil {
+		errorText = opErr.Error()
+	}
+	if _, err := s.commands.FinishCommand(ctx, meta.CommandID, status, resultJSON, errorText); err != nil {
+		return result, err
+	}
+	return result, opErr
+}
+
+// ReplayCommand returns an existing non-preview command only when its action
+// and canonical request match exactly. Admin HTTP execute routes use this
+// before confirmation validation so a completed retry stays idempotent after
+// the short-lived confirmation token expires.
+func (s *Service) ReplayCommand(ctx context.Context, commandID, action string, request any) (CommandResult, bool, error) {
+	lookup, ok := s.commands.(CommandLookup)
+	if !ok {
+		return CommandResult{}, false, nil
+	}
+	cmd, found, err := lookup.LookupCommand(ctx, strings.TrimSpace(commandID))
+	if err != nil || !found {
+		return CommandResult{}, found, err
+	}
+	requestJSON, err := json.Marshal(request)
+	if err != nil {
+		return CommandResult{}, true, err
+	}
+	if cmd.Action != action || cmd.DryRun || !sameJSON(cmd.RequestJSON, requestJSON) {
+		return CommandResult{CommandID: commandID, Action: action, Status: string(domain.AdminCommandFailed)}, true, fmt.Errorf("COMMAND_ID_CONFLICT")
+	}
+	return resultFromCommand(cmd), true, nil
+}
+
+func sameJSON(a, b []byte) bool {
+	var left, right any
+	if json.Unmarshal(a, &left) != nil || json.Unmarshal(b, &right) != nil {
+		return string(a) == string(b)
+	}
+	return reflect.DeepEqual(left, right)
+}
+
+func resultFromCommand(cmd domain.AdminCommand) CommandResult {
+	var result CommandResult
+	if len(cmd.ResultJSON) > 0 {
+		if err := json.Unmarshal(cmd.ResultJSON, &result); err == nil {
+			result.AlreadyExecuted = true
+			return result
+		}
+	}
+	result = CommandResult{
+		CommandID:       cmd.CommandID,
+		Action:          cmd.Action,
+		Status:          string(cmd.Status),
+		AlreadyExecuted: true,
+		DryRun:          cmd.DryRun,
+		TargetUserID:    cmd.TargetUserID,
+		TargetPeer:      cmd.TargetPeer,
+		Message:         "command already exists",
+		Error:           cmd.Error,
+	}
+	return result
+}
+
+func (s *Service) notifyUserChanged(ctx context.Context, u domain.User) error {
+	if s == nil || s.userNotifier == nil {
+		return nil
+	}
+	return s.userNotifier.NotifyUserChanged(ctx, u)
+}
+
+func (s *Service) notifyStarsBalanceChanged(ctx context.Context, balance domain.StarsBalance) error {
+	if s == nil || s.starsNotifier == nil {
+		return nil
+	}
+	return s.starsNotifier.NotifyStarsBalanceChanged(ctx, balance)
+}
+
+func (s *Service) notifyChannelChanged(ctx context.Context, ch domain.Channel) error {
+	if s == nil || s.channelNotifier == nil {
+		return nil
+	}
+	return s.channelNotifier.NotifyChannelChanged(ctx, ch)
+}
+
+func premiumCommandDetails(u domain.User, months int, now time.Time) map[string]any {
+	active := u.PremiumActiveAt(now.Unix())
+	base := now
+	if active {
+		base = time.Unix(int64(u.PremiumUntil), 0)
+	}
+	projected := 0
+	if months > 0 {
+		projected = int(base.AddDate(0, months, 0).Unix())
+	}
+	return map[string]any{
+		"previous_premium_until":  u.PremiumUntil,
+		"previous_premium_active": active,
+		"months":                  months,
+		"new_premium_until":       projected,
+		"would_change":            months > 0 || u.PremiumUntil != 0,
+	}
+}
+
+func revokeTargets(items []domain.Authorization, req RevokeSessionsRequest) ([]domain.Authorization, domain.Authorization, error) {
+	if req.Hash != 0 {
+		for _, a := range items {
+			if a.Hash == req.Hash {
+				return []domain.Authorization{a}, domain.Authorization{}, nil
+			}
+		}
+		return nil, domain.Authorization{}, nil
+	}
+	var keep domain.Authorization
+	if req.KeepHash != 0 {
+		found := false
+		for _, a := range items {
+			if a.Hash == req.KeepHash {
+				keep = a
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, domain.Authorization{}, fmt.Errorf("keep_hash authorization not found")
+		}
+	}
+	targets := make([]domain.Authorization, 0, len(items))
+	for _, a := range items {
+		if req.KeepHash != 0 && a.Hash == req.KeepHash {
+			continue
+		}
+		targets = append(targets, a)
+	}
+	return targets, keep, nil
+}
+
+func authorizationHashes(items []domain.Authorization) []int64 {
+	out := make([]int64, 0, len(items))
+	for _, a := range items {
+		out = append(out, a.Hash)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func normalizeIDs(ids []int) ([]int, error) {
+	if len(ids) == 0 {
+		return nil, domain.ErrMessageIDInvalid
+	}
+	if len(ids) > domain.MaxDeleteMessageIDs {
+		return nil, fmt.Errorf("too many ids: %d > %d", len(ids), domain.MaxDeleteMessageIDs)
+	}
+	seen := make(map[int]struct{}, len(ids))
+	out := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 || id > domain.MaxMessageBoxID {
+			return nil, domain.ErrMessageIDInvalid
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Ints(out)
+	return out, nil
+}
+
+func validatePrivateMessageSelection(ownerUserID int64, peer domain.Peer, ids []int, messages []domain.Message) ([]int, []int, error) {
+	foundSet := make(map[int]domain.Message, len(messages))
+	for _, msg := range messages {
+		foundSet[msg.ID] = msg
+		if msg.OwnerUserID != ownerUserID || msg.Peer.Type != domain.PeerTypeUser || msg.Peer.ID != peer.ID {
+			return nil, nil, domain.ErrMessageIDInvalid
+		}
+	}
+	found := make([]int, 0, len(messages))
+	missing := make([]int, 0)
+	for _, id := range ids {
+		if _, ok := foundSet[id]; ok {
+			found = append(found, id)
+			continue
+		}
+		missing = append(missing, id)
+	}
+	return found, missing, nil
+}
+
+func summarizeDeleteResult(res domain.DeleteMessagesResult) []any {
+	out := make([]any, 0, len(res.Deleted))
+	for _, item := range res.Deleted {
+		ids := append([]int(nil), item.MessageIDs...)
+		sort.Ints(ids)
+		out = append(out, map[string]any{
+			"user_id":     item.UserID,
+			"message_ids": ids,
+			"pts":         item.Event.Pts,
+			"pts_count":   item.Event.PtsCount,
+		})
+	}
+	return out
+}
+
+func messageIDs(messages []domain.Message) []int {
+	out := make([]int, 0, len(messages))
+	for _, msg := range messages {
+		out = append(out, msg.ID)
+	}
+	return out
+}

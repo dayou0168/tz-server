@@ -1,0 +1,32 @@
+{
+  "environment": "isolated-local-mock",
+  "registration_policy": {
+    "mode": "precreated_only",
+    "free_registration": false,
+    "precreated_accounts_can_login": true
+  },
+  "validation": {
+    "phone_required": true,
+    "first_name_required": true,
+    "reason_required": true,
+    "last_name_optional": true,
+    "username_optional": true
+  },
+  "request_flow": {
+    "preview_path": "/api/tz/v1/accounts/create/preview",
+    "execute_path": "/api/tz/v1/accounts/create/execute",
+    "same_command_id": true,
+    "confirmation_token_forwarded": true,
+    "normalized_phone": "8613900003001",
+    "last_name": "",
+    "username": ""
+  },
+  "result": {
+    "user_id": 3001,
+    "phone": "8613900003001",
+    "name": "隔离验收",
+    "login_allowed_label": "可在 TZ 客户端登录",
+    "server_secret_visible": false
+  },
+  "screenshot": "account-created.png"
+}

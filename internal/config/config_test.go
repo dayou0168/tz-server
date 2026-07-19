@@ -1,0 +1,532 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestLoadDefaultsAdvertiseIPToLoopback(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_ADVERTISE_IP", "")
+	t.Setenv("TELESRV_PUBLIC_BASE_URL", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.AdvertiseIP != "127.0.0.1" {
+		t.Fatalf("AdvertiseIP = %q, want loopback default", cfg.AdvertiseIP)
+	}
+	if cfg.PublicBaseURL != "https://telesrv.net" {
+		t.Fatalf("PublicBaseURL = %q, want https://telesrv.net", cfg.PublicBaseURL)
+	}
+	if cfg.PublicAppScheme != "telesrv" {
+		t.Fatalf("PublicAppScheme = %q, want telesrv", cfg.PublicAppScheme)
+	}
+	if cfg.PublicWebBaseURL != "https://web.telesrv.net" {
+		t.Fatalf("PublicWebBaseURL = %q, want https://web.telesrv.net", cfg.PublicWebBaseURL)
+	}
+	if cfg.PublicAppName != "telesrv" {
+		t.Fatalf("PublicAppName = %q, want telesrv", cfg.PublicAppName)
+	}
+}
+
+func TestLoadUsesExplicitAdvertiseIP(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_ADVERTISE_IP", "192.0.2.10")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.AdvertiseIP != "192.0.2.10" {
+		t.Fatalf("AdvertiseIP = %q, want explicit env", cfg.AdvertiseIP)
+	}
+}
+
+func TestLoadMTProtoAdmissionAndRPCBudgets(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_MTPROTO_MAX_CONNECTIONS", "12345")
+	t.Setenv("TELESRV_MTPROTO_MAX_CONNECTIONS_PER_IP", "234")
+	t.Setenv("TELESRV_MTPROTO_MAX_CONCURRENT_HANDSHAKES", "45")
+	t.Setenv("TELESRV_MTPROTO_RPC_MAX_INFLIGHT", "7")
+	t.Setenv("TELESRV_MTPROTO_RPC_QUEUE_SIZE", "19")
+	t.Setenv("TELESRV_MTPROTO_RPC_TIMEOUT", "9s")
+	t.Setenv("TELESRV_MTPROTO_RPC_GLOBAL_WORKERS", "33")
+	t.Setenv("TELESRV_MTPROTO_RPC_GLOBAL_MAX_TASKS", "444")
+	t.Setenv("TELESRV_MTPROTO_RPC_GLOBAL_MAX_BYTES", "555555")
+	t.Setenv("TELESRV_MTPROTO_RPC_RESULT_CACHE_MAX_ENTRIES", "555")
+	t.Setenv("TELESRV_MTPROTO_RPC_RESULT_CACHE_MAX_BYTES", "70000000")
+	t.Setenv("TELESRV_MTPROTO_RPC_RESULT_CACHE_AUTH_MAX_ENTRIES", "444")
+	t.Setenv("TELESRV_MTPROTO_RPC_RESULT_CACHE_AUTH_MAX_BYTES", "40000000")
+	t.Setenv("TELESRV_MTPROTO_RPC_RESULT_CACHE_SESSION_MAX_ENTRIES", "333")
+	t.Setenv("TELESRV_MTPROTO_RPC_RESULT_CACHE_SESSION_MAX_BYTES", "20000000")
+	t.Setenv("TELESRV_MTPROTO_RPC_RESULT_PENDING_PER_AUTH", "222")
+	t.Setenv("TELESRV_MTPROTO_INBOUND_FRAME_GLOBAL_MAX_BYTES", "777777")
+	t.Setenv("TELESRV_MTPROTO_OUTBOUND_QUEUE_SIZE", "88")
+	t.Setenv("TELESRV_MTPROTO_OUTBOUND_CONTROL_QUEUE_SIZE", "22")
+	t.Setenv("TELESRV_MTPROTO_OUTBOUND_TRACKED_GLOBAL_MAX_BYTES", "888888")
+	t.Setenv("TELESRV_MTPROTO_OUTBOUND_WRITE_GLOBAL_MAX_BYTES", "999999")
+	t.Setenv("TELESRV_TEMP_KEY_CACHE_MAX_ENTRIES", "666")
+	t.Setenv("TELESRV_TEMP_KEY_CACHE_TTL", "17m")
+	t.Setenv("TELESRV_ORPHAN_AUTH_KEY_RETENTION", "36h")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MTProtoMaxConnections != 12345 || cfg.MTProtoMaxConnectionsPerIP != 234 || cfg.MTProtoMaxConcurrentHandshakes != 45 {
+		t.Fatalf("admission config = %d/%d/%d", cfg.MTProtoMaxConnections, cfg.MTProtoMaxConnectionsPerIP, cfg.MTProtoMaxConcurrentHandshakes)
+	}
+	if cfg.MTProtoRPCMaxInflight != 7 || cfg.MTProtoRPCQueueSize != 19 || cfg.MTProtoRPCTimeout != 9*time.Second ||
+		cfg.MTProtoRPCGlobalWorkers != 33 || cfg.MTProtoRPCGlobalMaxTasks != 444 || cfg.MTProtoRPCGlobalMaxBytes != 555555 {
+		t.Fatalf("rpc budget config = %d/%d/%v/%d/%d/%d", cfg.MTProtoRPCMaxInflight, cfg.MTProtoRPCQueueSize, cfg.MTProtoRPCTimeout, cfg.MTProtoRPCGlobalWorkers, cfg.MTProtoRPCGlobalMaxTasks, cfg.MTProtoRPCGlobalMaxBytes)
+	}
+	if cfg.MTProtoRPCResultCacheMaxEntries != 555 || cfg.MTProtoRPCResultCacheMaxBytes != 70000000 ||
+		cfg.MTProtoRPCResultCacheAuthMaxEntries != 444 || cfg.MTProtoRPCResultCacheAuthMaxBytes != 40000000 ||
+		cfg.MTProtoRPCResultCacheSessionMaxEntries != 333 || cfg.MTProtoRPCResultCacheSessionMaxBytes != 20000000 ||
+		cfg.MTProtoRPCResultPendingPerAuth != 222 {
+		t.Fatalf("rpc result cache config = global:%d/%d auth:%d/%d session:%d/%d pending/auth:%d",
+			cfg.MTProtoRPCResultCacheMaxEntries, cfg.MTProtoRPCResultCacheMaxBytes,
+			cfg.MTProtoRPCResultCacheAuthMaxEntries, cfg.MTProtoRPCResultCacheAuthMaxBytes,
+			cfg.MTProtoRPCResultCacheSessionMaxEntries, cfg.MTProtoRPCResultCacheSessionMaxBytes,
+			cfg.MTProtoRPCResultPendingPerAuth)
+	}
+	if cfg.MTProtoInboundFrameGlobalMaxBytes != 777777 {
+		t.Fatalf("inbound frame budget config = %d", cfg.MTProtoInboundFrameGlobalMaxBytes)
+	}
+	if cfg.MTProtoOutboundQueueSize != 88 || cfg.MTProtoOutboundControlQueueSize != 22 || cfg.MTProtoOutboundTrackedGlobalMaxBytes != 888888 || cfg.MTProtoOutboundWriteGlobalMaxBytes != 999999 {
+		t.Fatalf("outbound config = %d/%d/%d/%d", cfg.MTProtoOutboundQueueSize, cfg.MTProtoOutboundControlQueueSize, cfg.MTProtoOutboundTrackedGlobalMaxBytes, cfg.MTProtoOutboundWriteGlobalMaxBytes)
+	}
+	if cfg.TempKeyResolveCacheMaxEntries != 666 || cfg.TempKeyResolveCacheTTL != 17*time.Minute || cfg.OrphanAuthKeyRetention != 36*time.Hour {
+		t.Fatalf("auth key resource config = %d/%v/%v", cfg.TempKeyResolveCacheMaxEntries, cfg.TempKeyResolveCacheTTL, cfg.OrphanAuthKeyRetention)
+	}
+}
+
+func TestLoadRPCResultFairBudgetDefaults(t *testing.T) {
+	disableDefaultConfigFile(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MTProtoRPCResultCacheMaxEntries != 1<<18 || cfg.MTProtoRPCResultCacheMaxBytes != 64<<20 ||
+		cfg.MTProtoRPCResultCacheAuthMaxEntries != 1<<15 || cfg.MTProtoRPCResultCacheAuthMaxBytes != 32<<20 ||
+		cfg.MTProtoRPCResultCacheSessionMaxEntries != 1<<14 || cfg.MTProtoRPCResultCacheSessionMaxBytes != 16<<20 ||
+		cfg.MTProtoRPCResultPendingPerAuth != 1<<11 {
+		t.Fatalf("rpc_result fair defaults = global:%d/%d auth:%d/%d session:%d/%d pending/auth:%d",
+			cfg.MTProtoRPCResultCacheMaxEntries, cfg.MTProtoRPCResultCacheMaxBytes,
+			cfg.MTProtoRPCResultCacheAuthMaxEntries, cfg.MTProtoRPCResultCacheAuthMaxBytes,
+			cfg.MTProtoRPCResultCacheSessionMaxEntries, cfg.MTProtoRPCResultCacheSessionMaxBytes,
+			cfg.MTProtoRPCResultPendingPerAuth)
+	}
+}
+
+func TestLoadRejectsInvalidRPCResultFairBudgets(t *testing.T) {
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "entry hierarchy", key: "TELESRV_MTPROTO_RPC_RESULT_CACHE_MAX_ENTRIES", value: "1024"},
+		{name: "byte below outbound body", key: "TELESRV_MTPROTO_RPC_RESULT_CACHE_SESSION_MAX_BYTES", value: "16700000"},
+		{name: "byte hierarchy", key: "TELESRV_MTPROTO_RPC_RESULT_CACHE_AUTH_MAX_BYTES", value: "70000000"},
+		{name: "pending hierarchy", key: "TELESRV_MTPROTO_RPC_RESULT_PENDING_PER_AUTH", value: "9000"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			disableDefaultConfigFile(t)
+			t.Setenv(test.key, test.value)
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load accepted invalid %s=%s", test.key, test.value)
+			}
+		})
+	}
+}
+
+func TestLoadOutboxPoisonPolicy(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_OUTBOX_POISON_RETENTION", "2m")
+	t.Setenv("TELESRV_OUTBOX_POISON_CLEANUP_INTERVAL", "7s")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OutboxPoisonRetention != 2*time.Minute || cfg.OutboxPoisonCleanupInterval != 7*time.Second {
+		t.Fatalf("outbox poison policy = %v/%v, want 2m/7s", cfg.OutboxPoisonRetention, cfg.OutboxPoisonCleanupInterval)
+	}
+}
+
+func TestLoadBusinessAIProvider(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_BUSINESS_AI_PROVIDER", "echo")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.BusinessAIProvider != "echo" {
+		t.Fatalf("BusinessAIProvider = %q, want echo", cfg.BusinessAIProvider)
+	}
+}
+
+func TestLoadBusinessAIProviderDefaultsToEcho(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_BUSINESS_AI_PROVIDER", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.BusinessAIProvider != "echo" {
+		t.Fatalf("BusinessAIProvider = %q, want echo", cfg.BusinessAIProvider)
+	}
+}
+
+func TestLoadLoginEmailDefaultsDisabled(t *testing.T) {
+	disableDefaultConfigFile(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.LoginEmailEnable {
+		t.Fatal("LoginEmailEnable = true, want false")
+	}
+	if cfg.LoginEmailRequireSetup {
+		t.Fatal("LoginEmailRequireSetup = true, want false")
+	}
+	if cfg.AuthCodeTTL != 5*time.Minute || cfg.AuthCodeMaxAttempts != 5 || cfg.LoginEmailCodeLength != 6 ||
+		cfg.PhoneCodeLength != 5 || cfg.PhoneCodeDeliveryProvider != "development" || cfg.EmailCodeDeliveryProvider != "smtp" ||
+		cfg.AuthCodePhoneRateLimit != 5 || cfg.AuthCodeAuthKeyRateLimit != 20 || cfg.AuthCodeRateWindow != 10*time.Minute {
+		t.Fatalf("auth/login email defaults = ttl=%v attempts=%d length=%d phone_limit=%d key_limit=%d window=%v",
+			cfg.AuthCodeTTL, cfg.AuthCodeMaxAttempts, cfg.LoginEmailCodeLength,
+			cfg.AuthCodePhoneRateLimit, cfg.AuthCodeAuthKeyRateLimit, cfg.AuthCodeRateWindow)
+	}
+}
+
+func TestLoadLoginEmailSMTPConfig(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_LOGIN_EMAIL_ENABLE", "true")
+	t.Setenv("TELESRV_LOGIN_EMAIL_REQUIRE_SETUP", "true")
+	t.Setenv("TELESRV_AUTH_CODE_TTL", "3m")
+	t.Setenv("TELESRV_AUTH_CODE_MAX_ATTEMPTS", "4")
+	t.Setenv("TELESRV_AUTH_CODE_PHONE_RATE_LIMIT", "3")
+	t.Setenv("TELESRV_AUTH_CODE_AUTH_KEY_RATE_LIMIT", "9")
+	t.Setenv("TELESRV_AUTH_CODE_RATE_WINDOW", "2m")
+	t.Setenv("TELESRV_LOGIN_EMAIL_CODE_LENGTH", "7")
+	t.Setenv("TELESRV_SMTP_HOST", "smtp.example.test")
+	t.Setenv("TELESRV_SMTP_PORT", "2525")
+	t.Setenv("TELESRV_SMTP_USERNAME", "smtp-user")
+	t.Setenv("TELESRV_SMTP_PASSWORD", "smtp-pass")
+	t.Setenv("TELESRV_SMTP_FROM", "noreply@example.test")
+	t.Setenv("TELESRV_SMTP_TLS", "none")
+	t.Setenv("TELESRV_SMTP_TIMEOUT", "2s")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.LoginEmailEnable || !cfg.LoginEmailRequireSetup {
+		t.Fatalf("login email flags = %v/%v, want true/true", cfg.LoginEmailEnable, cfg.LoginEmailRequireSetup)
+	}
+	if cfg.AuthCodeTTL != 3*time.Minute || cfg.AuthCodeMaxAttempts != 4 || cfg.LoginEmailCodeLength != 7 ||
+		cfg.AuthCodePhoneRateLimit != 3 || cfg.AuthCodeAuthKeyRateLimit != 9 || cfg.AuthCodeRateWindow != 2*time.Minute {
+		t.Fatalf("auth/login email config = ttl=%v attempts=%d length=%d phone_limit=%d key_limit=%d window=%v",
+			cfg.AuthCodeTTL, cfg.AuthCodeMaxAttempts, cfg.LoginEmailCodeLength,
+			cfg.AuthCodePhoneRateLimit, cfg.AuthCodeAuthKeyRateLimit, cfg.AuthCodeRateWindow)
+	}
+	if cfg.SMTPHost != "smtp.example.test" || cfg.SMTPPort != 2525 || cfg.SMTPUsername != "smtp-user" || cfg.SMTPPassword != "smtp-pass" || cfg.SMTPFrom != "noreply@example.test" || cfg.SMTPTLSMode != "none" || cfg.SMTPTimeout != 2*time.Second {
+		t.Fatalf("smtp config = %#v", cfg)
+	}
+}
+
+func TestLoadLoginEmailRequiresSMTPWhenEnabled(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_LOGIN_EMAIL_ENABLE", "true")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("Load succeeded with login email enabled but no SMTP host")
+	}
+}
+
+func TestLoadLoginEmailWebhookDoesNotRequireSMTP(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_LOGIN_EMAIL_ENABLE", "true")
+	t.Setenv("TELESRV_EMAIL_CODE_DELIVERY_PROVIDER", "webhook")
+	t.Setenv("TELESRV_OTP_WEBHOOK_URL", "https://otp.example.test/v1/deliveries")
+	t.Setenv("TELESRV_OTP_WEBHOOK_SECRET", "test-secret")
+	t.Setenv("TELESRV_OTP_WEBHOOK_TIMEOUT", "3s")
+	t.Setenv("TELESRV_SMTP_HOST", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.EmailCodeDeliveryProvider != "webhook" || cfg.OTPWebhookURL != "https://otp.example.test/v1/deliveries" ||
+		cfg.OTPWebhookSecret != "test-secret" || cfg.OTPWebhookTimeout != 3*time.Second {
+		t.Fatalf("webhook config = %#v", cfg)
+	}
+}
+
+func TestLoadPhoneWebhookRequiresValidURL(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_PHONE_CODE_DELIVERY_PROVIDER", "webhook")
+	t.Setenv("TELESRV_OTP_WEBHOOK_URL", "relative/path")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("Load succeeded with relative OTP webhook URL")
+	}
+}
+
+func TestLoadPhoneWebhookConfig(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_PHONE_CODE_DELIVERY_PROVIDER", "webhook")
+	t.Setenv("TELESRV_PHONE_CODE_LENGTH", "7")
+	t.Setenv("TELESRV_OTP_WEBHOOK_URL", "http://127.0.0.1:8080/otp")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.PhoneCodeDeliveryProvider != "webhook" || cfg.PhoneCodeLength != 7 {
+		t.Fatalf("phone webhook config = %#v", cfg)
+	}
+}
+
+func TestLoadKeepsAdminAndRtmpDefaultPortsSeparate(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_ADMIN_UI_ADDR", "")
+	t.Setenv("TELESRV_LIVESTREAM_RTMP_ADDR", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.AdminUIAddr != "127.0.0.1:2600" {
+		t.Fatalf("AdminUIAddr = %q, want 127.0.0.1:2600", cfg.AdminUIAddr)
+	}
+	if cfg.LiveStreamRtmpAddr != ":2400" {
+		t.Fatalf("LiveStreamRtmpAddr = %q, want :2400", cfg.LiveStreamRtmpAddr)
+	}
+	if cfg.AdminUIAddr == "127.0.0.1"+cfg.LiveStreamRtmpAddr {
+		t.Fatalf("Admin UI and RTMP defaults conflict on %s", cfg.AdminUIAddr)
+	}
+}
+
+func TestLoadAIProviders(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_AI_PROVIDERS", "local,openai,gemini")
+	t.Setenv("TELESRV_AI_OPENAI_API_KEY", "openai-key")
+	t.Setenv("TELESRV_AI_OPENAI_MODEL", "gpt-test")
+	t.Setenv("TELESRV_AI_GEMINI_API_KEY", "gemini-key")
+	t.Setenv("TELESRV_AI_GEMINI_BASE_URL", "https://gemini.example")
+	t.Setenv("TELESRV_AI_GEMINI_TEMPERATURE", "0.6")
+	t.Setenv("TELESRV_AI_GEMINI_OMIT_TEMPERATURE", "true")
+	t.Setenv("TELESRV_AI_GEMINI_THINKING", "disabled")
+	t.Setenv("TELESRV_AI_TIMEOUT", "3s")
+	t.Setenv("TELESRV_AI_RATE_LIMIT", "7")
+	t.Setenv("TELESRV_AI_RATE_WINDOW", "30s")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.AIProviders) != 3 {
+		t.Fatalf("AIProviders len = %d, want 3", len(cfg.AIProviders))
+	}
+	if cfg.AIProviders[0].Kind != "local" {
+		t.Fatalf("AIProviders[0].Kind = %q, want local", cfg.AIProviders[0].Kind)
+	}
+	if cfg.AIProviders[1].Kind != "openai_responses" || cfg.AIProviders[1].APIKey != "openai-key" || cfg.AIProviders[1].Model != "gpt-test" {
+		t.Fatalf("openai provider = %#v", cfg.AIProviders[1])
+	}
+	if cfg.AIProviders[2].Kind != "gemini" || cfg.AIProviders[2].BaseURL != "https://gemini.example" || cfg.AIProviders[2].Temperature != 0.6 || !cfg.AIProviders[2].OmitTemperature || cfg.AIProviders[2].Thinking != "disabled" {
+		t.Fatalf("gemini provider = %#v", cfg.AIProviders[2])
+	}
+	if cfg.AITimeout != 3*time.Second || cfg.AIRateLimit != 7 || cfg.AIRateWindow != 30*time.Second {
+		t.Fatalf("AI timing/rate config = %v/%d/%v", cfg.AITimeout, cfg.AIRateLimit, cfg.AIRateWindow)
+	}
+}
+
+func TestLoadTranslationConfig(t *testing.T) {
+	t.Setenv("TELESRV_CONFIG", "")
+	t.Setenv("TELESRV_TRANSLATION_ENABLED", "true")
+	t.Setenv("TELESRV_TRANSLATION_PROVIDERS", "openai,gemini")
+	t.Setenv("TELESRV_TRANSLATION_TIMEOUT", "9s")
+	t.Setenv("TELESRV_TRANSLATION_RATE_LIMIT", "17")
+	t.Setenv("TELESRV_TRANSLATION_RATE_WINDOW", "2m")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.TranslationEnabled || len(cfg.TranslationProviders) != 2 || cfg.TranslationProviders[0] != "openai" || cfg.TranslationProviders[1] != "gemini" {
+		t.Fatalf("translation providers = %#v", cfg.TranslationProviders)
+	}
+	if cfg.TranslationTimeout != 9*time.Second || cfg.TranslationRateLimit != 17 || cfg.TranslationRateWindow != 2*time.Minute {
+		t.Fatalf("translation limits = %v/%d/%v", cfg.TranslationTimeout, cfg.TranslationRateLimit, cfg.TranslationRateWindow)
+	}
+}
+
+func TestLoadReadsEnvStyleConfigFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "telesrv.env")
+	writeConfigFile(t, path, `
+TELESRV_MAPBOX_TOKEN="file-token"
+TELESRV_POSTGRES_MAX_CONNS=77
+TELESRV_WEBSOCKET_ALLOWED_ORIGINS=https://one.example, https://two.example
+TELESRV_CALL_RING_TIMEOUT=2m
+TELESRV_PUBLIC_BASE_URL=links.example.test/root
+TELESRV_PUBLIC_APP_SCHEME=example-chat
+TELESRV_PUBLIC_WEB_BASE_URL=web.example.test/client
+TELESRV_PUBLIC_APP_NAME=Example Chat
+TELESRV_PUBLIC_LINK_WEB_ADDR=127.0.0.1:2401
+`)
+	t.Setenv("TELESRV_CONFIG", path)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MapboxToken != "file-token" {
+		t.Fatalf("MapboxToken = %q, want file-token", cfg.MapboxToken)
+	}
+	if cfg.PostgresMaxConns != 77 {
+		t.Fatalf("PostgresMaxConns = %d, want 77", cfg.PostgresMaxConns)
+	}
+	if got, want := cfg.WebSocketAllowedOrigins, []string{"https://one.example", "https://two.example"}; len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("WebSocketAllowedOrigins = %#v, want %#v", got, want)
+	}
+	if cfg.CallRingTimeout != 2*time.Minute {
+		t.Fatalf("CallRingTimeout = %v, want 2m", cfg.CallRingTimeout)
+	}
+	if cfg.PublicLinkWebAddr != "127.0.0.1:2401" {
+		t.Fatalf("PublicLinkWebAddr = %q, want 127.0.0.1:2401", cfg.PublicLinkWebAddr)
+	}
+	if cfg.PublicBaseURL != "https://links.example.test/root" {
+		t.Fatalf("PublicBaseURL = %q, want https://links.example.test/root", cfg.PublicBaseURL)
+	}
+	if cfg.PublicAppScheme != "example-chat" {
+		t.Fatalf("PublicAppScheme = %q, want example-chat", cfg.PublicAppScheme)
+	}
+	if cfg.PublicWebBaseURL != "https://web.example.test/client" {
+		t.Fatalf("PublicWebBaseURL = %q, want https://web.example.test/client", cfg.PublicWebBaseURL)
+	}
+	if cfg.PublicAppName != "Example Chat" {
+		t.Fatalf("PublicAppName = %q, want Example Chat", cfg.PublicAppName)
+	}
+}
+
+func TestLoadNormalizesLocalPublicBaseURL(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_PUBLIC_BASE_URL", "http://127.0.0.1:2401/")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.PublicBaseURL != "http://127.0.0.1:2401" {
+		t.Fatalf("PublicBaseURL = %q, want http://127.0.0.1:2401", cfg.PublicBaseURL)
+	}
+}
+
+func TestLoadRejectsInvalidPublicBaseURL(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_PUBLIC_BASE_URL", "https://links.example.test/root?tenant=one")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("Load succeeded with a query-bearing public base URL")
+	}
+}
+
+func TestLoadRejectsInvalidPublicLinkClientConfig(t *testing.T) {
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "official scheme", key: "TELESRV_PUBLIC_APP_SCHEME", value: "tg"},
+		{name: "malformed scheme", key: "TELESRV_PUBLIC_APP_SCHEME", value: "bad scheme"},
+		{name: "invalid web base", key: "TELESRV_PUBLIC_WEB_BASE_URL", value: "file:///tmp/client"},
+		{name: "empty app name after trim", key: "TELESRV_PUBLIC_APP_NAME", value: "   "},
+		{name: "control in app name", key: "TELESRV_PUBLIC_APP_NAME", value: "bad\nname"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			disableDefaultConfigFile(t)
+			t.Setenv(tc.key, tc.value)
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load succeeded with %s=%q", tc.key, tc.value)
+			}
+		})
+	}
+}
+
+func TestLoadExplicitEmptyEnvironmentDisablesNullableListeners(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "telesrv.env")
+	writeConfigFile(t, path, `
+TELESRV_DEBUG_ADDR=127.0.0.1:6060
+TELESRV_BOT_API_ADDR=127.0.0.1:8081
+TELESRV_ADMIN_API_ADDR=127.0.0.1:2599
+TELESRV_PUBLIC_LINK_WEB_ADDR=127.0.0.1:2401
+`)
+	t.Setenv("TELESRV_CONFIG", path)
+	t.Setenv("TELESRV_DEBUG_ADDR", "")
+	t.Setenv("TELESRV_BOT_API_ADDR", "")
+	t.Setenv("TELESRV_ADMIN_API_ADDR", "")
+	t.Setenv("TELESRV_PUBLIC_LINK_WEB_ADDR", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.DebugAddr != "" || cfg.BotAPIAddr != "" || cfg.AdminAPIAddr != "" || cfg.PublicLinkWebAddr != "" {
+		t.Fatalf("nullable listeners were not disabled: debug=%q bot=%q admin=%q public=%q", cfg.DebugAddr, cfg.BotAPIAddr, cfg.AdminAPIAddr, cfg.PublicLinkWebAddr)
+	}
+}
+
+func TestLoadEnvironmentOverridesConfigFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "telesrv.env")
+	writeConfigFile(t, path, `TELESRV_MAPBOX_TOKEN=file-token`)
+	t.Setenv("TELESRV_CONFIG", path)
+	t.Setenv("TELESRV_MAPBOX_TOKEN", "env-token")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MapboxToken != "env-token" {
+		t.Fatalf("MapboxToken = %q, want env-token", cfg.MapboxToken)
+	}
+}
+
+func TestLoadExplicitMissingConfigFileErrors(t *testing.T) {
+	t.Setenv("TELESRV_CONFIG", filepath.Join(t.TempDir(), "missing.env"))
+
+	if _, err := Load(); err == nil {
+		t.Fatal("Load succeeded with explicit missing config file, want error")
+	}
+}
+
+func TestLoadRejectsNonTelesrvConfigKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "telesrv.env")
+	writeConfigFile(t, path, `MAPBOX_TOKEN=file-token`)
+	t.Setenv("TELESRV_CONFIG", path)
+
+	if _, err := Load(); err == nil {
+		t.Fatal("Load succeeded with unsupported config key, want error")
+	}
+}
+
+func writeConfigFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+}
+
+func disableDefaultConfigFile(t *testing.T) {
+	t.Helper()
+	t.Setenv("TELESRV_CONFIG", "")
+}
