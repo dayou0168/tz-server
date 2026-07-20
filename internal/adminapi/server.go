@@ -663,8 +663,15 @@ func (s *Server) handleDownloadExport(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusConflict, "export_not_ready", "export is not completed", true)
 		return
 	}
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", result.ExportID+".csv"))
+	contentType := "text/csv; charset=utf-8"
+	extension := ".csv"
+	if result.Format == "xlsx" {
+		contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+		extension = ".xlsx"
+	}
+	filename := cleanExportDownloadComponent(result.ConversationType) + "-" + cleanExportDownloadComponent(result.ExportID) + extension
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	if streamer, ok := s.svc.(exportStreamService); ok {
@@ -683,6 +690,24 @@ func (s *Server) handleDownloadExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(content)
+}
+
+func cleanExportDownloadComponent(value string) string {
+	value = strings.TrimSpace(value)
+	value = strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, value)
+	if value == "" {
+		return "export"
+	}
+	runes := []rune(value)
+	if len(runes) > 96 {
+		value = string(runes[:96])
+	}
+	return value
 }
 
 func (s *Server) handlePrivatePurgePreview(w http.ResponseWriter, r *http.Request) {

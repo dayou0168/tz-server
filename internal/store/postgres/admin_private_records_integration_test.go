@@ -88,13 +88,14 @@ INSERT INTO message_boxes(
 	messages, more, err := store.ListPrivateMessageRecords(ctx, admin.PrivateMessageStoreQuery{
 		OwnerUserID: ownerID, PeerUserID: peerBID, SnapshotBoxID: snapshot, Limit: 1,
 	})
-	if err != nil || !more || len(messages) != 1 || messages[0].Content != "[图片]" || strings.Contains(messages[0].Content, "caption") {
+	if err != nil || !more || len(messages) != 1 || messages[0].Content != "[图片]" || strings.Contains(messages[0].Content, "caption") ||
+		messages[0].Sender.ID != ownerID || messages[0].Sender.DisplayName != "Owner" || messages[0].Sender.Username == "" {
 		t.Fatalf("messages=%+v more=%v err=%v", messages, more, err)
 	}
 	deletedMessages, _, err := store.ListPrivateMessageRecords(ctx, admin.PrivateMessageStoreQuery{
 		OwnerUserID: ownerID, PeerUserID: peerCID, SnapshotBoxID: snapshot, Limit: 10,
 	})
-	if err != nil || len(deletedMessages) != 1 || !deletedMessages[0].Deleted || deletedMessages[0].Content != "only-c" {
+	if err != nil || len(deletedMessages) != 1 || !deletedMessages[0].Deleted || deletedMessages[0].Content != "only-c" || deletedMessages[0].Sender.DisplayName != "Owner" {
 		t.Fatalf("deleted messages=%+v err=%v", deletedMessages, err)
 	}
 	service := admin.NewService(admin.Dependencies{Accounts: NewUserStore(pool), Records: store})

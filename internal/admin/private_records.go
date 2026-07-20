@@ -41,6 +41,21 @@ type PrivatePeerProfile struct {
 	DisplayName string `json:"display_name"`
 }
 
+type UserSummary struct {
+	ID          int64  `json:"id"`
+	DisplayName string `json:"display_name"`
+	Username    string `json:"username"`
+}
+
+func NewUserSummary(id int64, firstName, lastName, username string) UserSummary {
+	username = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(username), "@"))
+	displayName := strings.TrimSpace(strings.TrimSpace(firstName) + " " + strings.TrimSpace(lastName))
+	if displayName == "" {
+		displayName = username
+	}
+	return UserSummary{ID: id, DisplayName: displayName, Username: username}
+}
+
 type PrivateConversation struct {
 	PeerUserID    int64              `json:"peer_user_id"`
 	Peer          PrivatePeerProfile `json:"peer"`
@@ -57,14 +72,15 @@ type PrivateConversationPage struct {
 }
 
 type PrivateMessageRecord struct {
-	OwnerUserID  int64     `json:"owner_user_id"`
-	PeerUserID   int64     `json:"peer_user_id"`
-	MessageID    int       `json:"message_id"`
-	SenderUserID int64     `json:"sender_user_id"`
-	SentAt       time.Time `json:"sent_at"`
-	Outgoing     bool      `json:"outgoing"`
-	Deleted      bool      `json:"deleted"`
-	Content      string    `json:"content"`
+	OwnerUserID  int64       `json:"owner_user_id"`
+	PeerUserID   int64       `json:"peer_user_id"`
+	MessageID    int         `json:"message_id"`
+	SenderUserID int64       `json:"sender_user_id"`
+	Sender       UserSummary `json:"sender"`
+	SentAt       time.Time   `json:"sent_at"`
+	Outgoing     bool        `json:"outgoing"`
+	Deleted      bool        `json:"deleted"`
+	Content      string      `json:"content"`
 }
 
 type PrivateMessagePage struct {

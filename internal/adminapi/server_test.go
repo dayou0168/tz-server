@@ -246,7 +246,8 @@ func (s *capturePrivateRecordsService) ListPrivateMessageRecords(_ context.Conte
 	s.messageFilter = filter
 	return admin.PrivateMessagePage{OwnerUserID: filter.OwnerUserID, PeerUserID: filter.PeerUserID, SnapshotBoxID: 77, Items: []admin.PrivateMessageRecord{{
 		OwnerUserID: filter.OwnerUserID, PeerUserID: filter.PeerUserID, MessageID: 7,
-		SenderUserID: filter.OwnerUserID, SentAt: time.Unix(100, 0).UTC(), Content: "[图片]",
+		SenderUserID: filter.OwnerUserID, Sender: admin.UserSummary{ID: filter.OwnerUserID, DisplayName: "Owner", Username: "owner"},
+		SentAt: time.Unix(100, 0).UTC(), Content: "[图片]",
 	}}}, nil
 }
 
@@ -269,7 +270,7 @@ func TestAdminAPIPrivateOwnerRecordQueries(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer secret")
 	rec = httptest.NewRecorder()
 	srv.routes().ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"content":"[图片]"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"content":"[图片]"`) || !strings.Contains(rec.Body.String(), `"sender":{"id":1001,"display_name":"Owner","username":"owner"}`) {
 		t.Fatalf("messages status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if svc.messageFilter.OwnerUserID != 1001 || svc.messageFilter.PeerUserID != 1002 || svc.messageFilter.Limit != 80 {
@@ -351,6 +352,30 @@ func TestAdminAPIOwnerExportContractAndStreaming(t *testing.T) {
 	srv.routes().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !svc.streamed || !strings.Contains(rec.Body.String(), "owner_user_id,peer_user_id") {
 		t.Fatalf("status=%d streamed=%v body=%s", rec.Code, svc.streamed, rec.Body.String())
+	}
+}
+
+type xlsxDownloadService struct{ captureOwnerExportService }
+
+func (s *xlsxDownloadService) GetExport(context.Context, string) (admin.ExportResult, bool, error) {
+	now := time.Now().UTC()
+	return admin.ExportResult{ExportID: "exp-xlsx", Status: "completed", ConversationType: "channel", Format: "xlsx", CompletedAt: &now, ExpiresAt: now.Add(time.Hour)}, true, nil
+}
+
+func (s *xlsxDownloadService) StreamExport(_ context.Context, _ string, dst io.Writer) error {
+	_, err := dst.Write([]byte{'P', 'K', 3, 4})
+	return err
+}
+
+func TestAdminAPIXLSXDownloadHeaders(t *testing.T) {
+	svc := &xlsxDownloadService{}
+	srv := &Server{token: "secret", svc: svc, log: zap.NewNop()}
+	req := httptest.NewRequest(http.MethodGet, "/v1/exports/exp-xlsx/download", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	srv.routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || !strings.Contains(rec.Header().Get("Content-Disposition"), "channel-exp-xlsx.xlsx") || !bytes.Equal(rec.Body.Bytes(), []byte{'P', 'K', 3, 4}) {
+		t.Fatalf("status=%d type=%q disposition=%q body=%v", rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get("Content-Disposition"), rec.Body.Bytes())
 	}
 }
 

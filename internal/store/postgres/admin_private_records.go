@@ -83,17 +83,19 @@ SELECT EXISTS (
 
 func (s *AdminStore) ListPrivateMessageRecords(ctx context.Context, query admin.PrivateMessageStoreQuery) ([]admin.PrivateMessageRecord, bool, error) {
 	rows, err := s.db.Query(ctx, `
-SELECT owner_user_id, peer_id, box_id, message_sender_id, message_date,
-	outgoing, deleted, body, COALESCE(media, '{}'::jsonb)
-FROM message_boxes
-WHERE owner_user_id = $1
-  AND peer_type = 'user'
-  AND peer_id = $2
-  AND box_id <= $3
-  AND ($4::bigint = 0 OR message_date >= $4)
-  AND ($5::bigint = 0 OR message_date <= $5)
-  AND ($6::bigint = 0 OR (message_date, box_id) < ($6::bigint, $7::int))
-ORDER BY message_date DESC, box_id DESC
+SELECT b.owner_user_id, b.peer_id, b.box_id, b.message_sender_id, b.message_date,
+	b.outgoing, b.deleted, b.body, COALESCE(b.media, '{}'::jsonb),
+	COALESCE(sender.first_name,''),COALESCE(sender.last_name,''),COALESCE(sender.username,'')
+FROM message_boxes b
+LEFT JOIN users sender ON sender.id=b.message_sender_id
+WHERE b.owner_user_id = $1
+  AND b.peer_type = 'user'
+  AND b.peer_id = $2
+  AND b.box_id <= $3
+  AND ($4::bigint = 0 OR b.message_date >= $4)
+  AND ($5::bigint = 0 OR b.message_date <= $5)
+  AND ($6::bigint = 0 OR (b.message_date, b.box_id) < ($6::bigint, $7::int))
+ORDER BY b.message_date DESC, b.box_id DESC
 LIMIT $8`, query.OwnerUserID, query.PeerUserID, query.SnapshotBoxID,
 		query.FromUnix, query.ToUnix, query.BeforeDate, query.BeforeBoxID, query.Limit+1)
 	if err != nil {
@@ -104,16 +106,18 @@ LIMIT $8`, query.OwnerUserID, query.PeerUserID, query.SnapshotBoxID,
 	for rows.Next() {
 		var item admin.PrivateMessageRecord
 		var sentUnix int64
-		var body string
+		var body, senderFirstName, senderLastName, senderUsername string
 		var media []byte
 		if err := rows.Scan(&item.OwnerUserID, &item.PeerUserID, &item.MessageID, &item.SenderUserID,
-			&sentUnix, &item.Outgoing, &item.Deleted, &body, &media); err != nil {
+			&sentUnix, &item.Outgoing, &item.Deleted, &body, &media,
+			&senderFirstName, &senderLastName, &senderUsername); err != nil {
 			return nil, false, err
 		}
 		if len(items) == query.Limit {
 			return items, true, nil
 		}
 		item.SentAt = time.Unix(sentUnix, 0).UTC()
+		item.Sender = admin.NewUserSummary(item.SenderUserID, senderFirstName, senderLastName, senderUsername)
 		item.Content = body
 		if placeholder := exportMediaPlaceholder(media); placeholder != "" {
 			item.Content = placeholder

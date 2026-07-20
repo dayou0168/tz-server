@@ -36,8 +36,8 @@ func (s *AdminStore) CreateExport(ctx context.Context, req admin.ExportRequest) 
 		}
 		return existing.result, nil
 	}
-	if req.ConversationType == "private_owner" {
-		return s.queuePrivateOwnerExport(ctx, req, requestHash[:])
+	if req.ConversationType == "private_owner" || req.Format == "xlsx" {
+		return s.queueAsyncExport(ctx, req, requestHash[:])
 	}
 	content, rows, err := s.buildExportCSV(ctx, req)
 	if err != nil {
@@ -60,13 +60,13 @@ func (s *AdminStore) CreateExport(ctx context.Context, req admin.ExportRequest) 
 	defer tx.Rollback(ctx)
 	result, _, err := scanAdminExport(tx.QueryRow(ctx, `
 INSERT INTO admin_exports (export_id,idempotency_key,actor,reason,conversation_type,owner_user_id,peer_user_id,channel_id,from_at,to_at,format,request_hash,status,row_count,content,created_at,completed_at,expires_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'csv',$11,'completed',$12,$13,$14,$14,$15)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'completed',$13,$14,$15,$15,$16)
 ON CONFLICT (idempotency_key) DO NOTHING
-RETURNING export_id,status,conversation_type,row_count,created_at,completed_at,expires_at,error_code,request_hash`,
+RETURNING export_id,status,conversation_type,format,row_count,created_at,completed_at,expires_at,error_code,request_hash`,
 		exportID, req.IdempotencyKey, req.Actor, req.Reason, req.ConversationType, req.OwnerUserID, req.PeerUserID, req.ChannelID,
-		nullTime(req.From), nullTime(req.To), requestHash[:], rows, content, now, expires))
+		nullTime(req.From), nullTime(req.To), req.Format, requestHash[:], rows, content, now, expires))
 	if err == nil {
-		if _, err = tx.Exec(ctx, `INSERT INTO admin_export_audit_logs(export_id,actor,reason,conversation_type,owner_user_id,peer_user_id,channel_id,from_at,to_at,format,row_count,status,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'csv',$10,'completed',$11)`, exportID, req.Actor, req.Reason, req.ConversationType, req.OwnerUserID, req.PeerUserID, req.ChannelID, nullTime(req.From), nullTime(req.To), rows, now); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO admin_export_audit_logs(export_id,actor,reason,conversation_type,owner_user_id,peer_user_id,channel_id,from_at,to_at,format,row_count,status,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'completed',$12)`, exportID, req.Actor, req.Reason, req.ConversationType, req.OwnerUserID, req.PeerUserID, req.ChannelID, nullTime(req.From), nullTime(req.To), req.Format, rows, now); err != nil {
 			return admin.ExportResult{}, fmt.Errorf("insert admin export audit: %w", err)
 		}
 		if err = tx.Commit(ctx); err != nil {
@@ -94,7 +94,7 @@ type storedExport struct {
 }
 
 func (s *AdminStore) exportByKey(ctx context.Context, key string) (storedExport, bool, error) {
-	result, hash, err := scanAdminExport(s.db.QueryRow(ctx, `SELECT export_id,status,conversation_type,row_count,created_at,completed_at,expires_at,error_code,request_hash FROM admin_exports WHERE idempotency_key=$1`, key))
+	result, hash, err := scanAdminExport(s.db.QueryRow(ctx, `SELECT export_id,status,conversation_type,format,row_count,created_at,completed_at,expires_at,error_code,request_hash FROM admin_exports WHERE idempotency_key=$1`, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedExport{}, false, nil
 	}
@@ -105,7 +105,7 @@ func (s *AdminStore) exportByKey(ctx context.Context, key string) (storedExport,
 }
 
 func (s *AdminStore) GetExport(ctx context.Context, exportID string) (admin.ExportResult, bool, error) {
-	result, _, err := scanAdminExport(s.db.QueryRow(ctx, `SELECT export_id,status,conversation_type,row_count,created_at,completed_at,expires_at,error_code,request_hash FROM admin_exports WHERE export_id=$1`, exportID))
+	result, _, err := scanAdminExport(s.db.QueryRow(ctx, `SELECT export_id,status,conversation_type,format,row_count,created_at,completed_at,expires_at,error_code,request_hash FROM admin_exports WHERE export_id=$1`, exportID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return admin.ExportResult{}, false, nil
 	}
@@ -121,7 +121,7 @@ func (s *AdminStore) GetExport(ctx context.Context, exportID string) (admin.Expo
 
 func (s *AdminStore) DownloadExport(ctx context.Context, exportID string) ([]byte, admin.ExportResult, bool, error) {
 	var content []byte
-	result, hash, err := scanAdminExport(s.db.QueryRow(ctx, `SELECT export_id,status,conversation_type,row_count,created_at,completed_at,expires_at,error_code,request_hash,content FROM admin_exports WHERE export_id=$1`, exportID), &content)
+	result, hash, err := scanAdminExport(s.db.QueryRow(ctx, `SELECT export_id,status,conversation_type,format,row_count,created_at,completed_at,expires_at,error_code,request_hash,content FROM admin_exports WHERE export_id=$1`, exportID), &content)
 	_ = hash
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, admin.ExportResult{}, false, nil
@@ -133,8 +133,8 @@ func (s *AdminStore) DownloadExport(ctx context.Context, exportID string) ([]byt
 		result.Status = "expired"
 		return nil, result, true, nil
 	}
-	if result.ConversationType == "private_owner" && result.Status == "completed" {
-		return nil, result, true, fmt.Errorf("private owner export requires streaming download")
+	if (result.ConversationType == "private_owner" || result.Format == "xlsx") && result.Status == "completed" {
+		return nil, result, true, fmt.Errorf("chunked export requires streaming download")
 	}
 	return content, result, true, nil
 }
@@ -144,7 +144,7 @@ func scanAdminExport(row pgx.Row, extra ...any) (admin.ExportResult, []byte, err
 	var completed pgtype.Timestamptz
 	var errorCode string
 	var hash []byte
-	dst := []any{&result.ExportID, &result.Status, &result.ConversationType, &result.RowCount, &result.CreatedAt, &completed, &result.ExpiresAt, &errorCode, &hash}
+	dst := []any{&result.ExportID, &result.Status, &result.ConversationType, &result.Format, &result.RowCount, &result.CreatedAt, &completed, &result.ExpiresAt, &errorCode, &hash}
 	dst = append(dst, extra...)
 	if err := row.Scan(dst...); err != nil {
 		return result, nil, err
@@ -246,6 +246,16 @@ func exportMediaPlaceholder(raw []byte) string {
 		return "[视频]"
 	}
 	if media.Document != nil {
+		for _, attr := range media.Document.Attributes {
+			if attr.Kind == domain.DocAttrSticker || attr.Kind == domain.DocAttrCustomEmoji {
+				return "[贴纸]"
+			}
+		}
+		for _, attr := range media.Document.Attributes {
+			if attr.Kind == domain.DocAttrAnimated {
+				return "[GIF]"
+			}
+		}
 		for _, attr := range media.Document.Attributes {
 			if attr.Kind == domain.DocAttrFilename && strings.TrimSpace(attr.FileName) != "" {
 				return "[" + sanitizeExportFilename(attr.FileName) + "]"

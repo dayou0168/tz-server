@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"telesrv/internal/admin"
 	"telesrv/internal/domain"
 )
 
@@ -542,6 +543,7 @@ type MessageRow struct {
 	BoxID            int
 	PrivateMessageID int64
 	MessageSenderID  int64
+	Sender           admin.UserSummary `json:"sender"`
 	PeerID           int64
 	FromUserID       int64
 	Date             int64
@@ -556,6 +558,7 @@ type GroupMessageRow struct {
 	ChannelID    int64
 	ID           int
 	SenderUserID int64
+	Sender       admin.UserSummary `json:"sender"`
 	FromPeerType string
 	FromPeerID   int64
 	Date         int64
@@ -574,12 +577,14 @@ func (s *readStore) ListMessages(ctx context.Context, ownerUserID, peerID int64,
 		limit = messagePageLimit
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT owner_user_id, box_id, private_message_id, message_sender_id, peer_id, from_user_id,
-	message_date, outgoing, body, pts, deleted, COALESCE(media, '{}'::jsonb)
-FROM message_boxes
-WHERE owner_user_id = $1 AND peer_type = 'user' AND peer_id = $2
-	AND ($3::bigint = 0 OR (message_date, box_id) < ($3::bigint, $4::int))
-ORDER BY message_date DESC, box_id DESC
+SELECT b.owner_user_id, b.box_id, b.private_message_id, b.message_sender_id, b.peer_id, b.from_user_id,
+	b.message_date, b.outgoing, b.body, b.pts, b.deleted, COALESCE(b.media, '{}'::jsonb),
+	COALESCE(sender.first_name,''),COALESCE(sender.last_name,''),COALESCE(sender.username,'')
+FROM message_boxes b
+LEFT JOIN users sender ON sender.id=b.message_sender_id
+WHERE b.owner_user_id = $1 AND b.peer_type = 'user' AND b.peer_id = $2
+	AND ($3::bigint = 0 OR (b.message_date, b.box_id) < ($3::bigint, $4::int))
+ORDER BY b.message_date DESC, b.box_id DESC
 LIMIT $5`, ownerUserID, peerID, beforeDate, beforeID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list messages: %w", err)
@@ -589,9 +594,11 @@ LIMIT $5`, ownerUserID, peerID, beforeDate, beforeID, limit)
 	for rows.Next() {
 		var item MessageRow
 		var media []byte
-		if err := rows.Scan(&item.OwnerUserID, &item.BoxID, &item.PrivateMessageID, &item.MessageSenderID, &item.PeerID, &item.FromUserID, &item.Date, &item.Outgoing, &item.Body, &item.PTS, &item.Deleted, &media); err != nil {
+		var senderFirstName, senderLastName, senderUsername string
+		if err := rows.Scan(&item.OwnerUserID, &item.BoxID, &item.PrivateMessageID, &item.MessageSenderID, &item.PeerID, &item.FromUserID, &item.Date, &item.Outgoing, &item.Body, &item.PTS, &item.Deleted, &media, &senderFirstName, &senderLastName, &senderUsername); err != nil {
 			return nil, err
 		}
+		item.Sender = admin.NewUserSummary(item.MessageSenderID, senderFirstName, senderLastName, senderUsername)
 		item.Media = prettyJSON(media)
 		out = append(out, item)
 	}
@@ -603,13 +610,15 @@ func (s *readStore) ListGroupMessages(ctx context.Context, channelID int64, befo
 		limit = messagePageLimit
 	}
 	rows, err := s.pool.Query(ctx, `
-SELECT channel_id, id, sender_user_id, from_peer_type, from_peer_id,
-	message_date, post, body, pts, deleted, COALESCE(media, '{}'::jsonb),
-	views_count, edit_date, pinned
-FROM channel_messages
-WHERE channel_id = $1 AND NOT deleted
-	AND ($2::bigint = 0 OR (message_date, id) < ($2::bigint, $3::int))
-ORDER BY message_date DESC, id DESC
+SELECT m.channel_id, m.id, m.sender_user_id, m.from_peer_type, m.from_peer_id,
+	m.message_date, m.post, m.body, m.pts, m.deleted, COALESCE(m.media, '{}'::jsonb),
+	m.views_count, m.edit_date, m.pinned,
+	COALESCE(sender.first_name,''),COALESCE(sender.last_name,''),COALESCE(sender.username,'')
+FROM channel_messages m
+LEFT JOIN users sender ON sender.id=m.sender_user_id
+WHERE m.channel_id = $1 AND NOT m.deleted
+	AND ($2::bigint = 0 OR (m.message_date, m.id) < ($2::bigint, $3::int))
+ORDER BY m.message_date DESC, m.id DESC
 LIMIT $4`, channelID, beforeDate, beforeID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list group messages: %w", err)
@@ -619,9 +628,11 @@ LIMIT $4`, channelID, beforeDate, beforeID, limit)
 	for rows.Next() {
 		var item GroupMessageRow
 		var media []byte
-		if err := rows.Scan(&item.ChannelID, &item.ID, &item.SenderUserID, &item.FromPeerType, &item.FromPeerID, &item.Date, &item.Post, &item.Body, &item.PTS, &item.Deleted, &media, &item.ViewsCount, &item.EditDate, &item.Pinned); err != nil {
+		var senderFirstName, senderLastName, senderUsername string
+		if err := rows.Scan(&item.ChannelID, &item.ID, &item.SenderUserID, &item.FromPeerType, &item.FromPeerID, &item.Date, &item.Post, &item.Body, &item.PTS, &item.Deleted, &media, &item.ViewsCount, &item.EditDate, &item.Pinned, &senderFirstName, &senderLastName, &senderUsername); err != nil {
 			return nil, err
 		}
+		item.Sender = admin.NewUserSummary(item.SenderUserID, senderFirstName, senderLastName, senderUsername)
 		item.Media = prettyJSON(media)
 		out = append(out, item)
 	}
@@ -677,18 +688,22 @@ func (s *readStore) MessageDetail(ctx context.Context, ownerUserID int64, msgID 
 	var out MessageDetail
 	var media []byte
 	var messageJSON []byte
+	var senderFirstName, senderLastName, senderUsername string
 	err := s.pool.QueryRow(ctx, `
-SELECT owner_user_id, box_id, private_message_id, message_sender_id, peer_id, from_user_id,
-	message_date, outgoing, body, pts, deleted, COALESCE(media, '{}'::jsonb), row_to_json(mb)::jsonb
+SELECT mb.owner_user_id, mb.box_id, mb.private_message_id, mb.message_sender_id, mb.peer_id, mb.from_user_id,
+	mb.message_date, mb.outgoing, mb.body, mb.pts, mb.deleted, COALESCE(mb.media, '{}'::jsonb), row_to_json(mb)::jsonb,
+	COALESCE(sender.first_name,''),COALESCE(sender.last_name,''),COALESCE(sender.username,'')
 FROM message_boxes mb
-WHERE owner_user_id = $1 AND box_id = $2`, ownerUserID, msgID).Scan(
+LEFT JOIN users sender ON sender.id=mb.message_sender_id
+WHERE mb.owner_user_id = $1 AND mb.box_id = $2`, ownerUserID, msgID).Scan(
 		&out.Message.OwnerUserID, &out.Message.BoxID, &out.Message.PrivateMessageID, &out.Message.MessageSenderID, &out.Message.PeerID,
 		&out.Message.FromUserID, &out.Message.Date, &out.Message.Outgoing, &out.Message.Body, &out.Message.PTS, &out.Message.Deleted,
-		&media, &messageJSON,
+		&media, &messageJSON, &senderFirstName, &senderLastName, &senderUsername,
 	)
 	if err != nil {
 		return out, fmt.Errorf("get message: %w", err)
 	}
+	out.Message.Sender = admin.NewUserSummary(out.Message.MessageSenderID, senderFirstName, senderLastName, senderUsername)
 	out.Message.Media = prettyJSON(media)
 	out.MessageJSON = prettyJSON(messageJSON)
 	out.DialogJSON, _ = s.rowJSON(ctx, `SELECT row_to_json(d)::jsonb FROM dialogs d WHERE user_id = $1 AND peer_type = 'user' AND peer_id = $2`, ownerUserID, out.Message.PeerID)
@@ -710,19 +725,24 @@ func (s *readStore) GroupMessageDetail(ctx context.Context, channelID int64, msg
 	var out GroupMessageDetail
 	var media []byte
 	var messageJSON []byte
+	var senderFirstName, senderLastName, senderUsername string
 	err := s.pool.QueryRow(ctx, `
-SELECT channel_id, id, sender_user_id, from_peer_type, from_peer_id,
-	message_date, post, body, pts, deleted, COALESCE(media, '{}'::jsonb),
-	views_count, edit_date, pinned, row_to_json(cm)::jsonb
+SELECT cm.channel_id, cm.id, cm.sender_user_id, cm.from_peer_type, cm.from_peer_id,
+	cm.message_date, cm.post, cm.body, cm.pts, cm.deleted, COALESCE(cm.media, '{}'::jsonb),
+	cm.views_count, cm.edit_date, cm.pinned, row_to_json(cm)::jsonb,
+	COALESCE(sender.first_name,''),COALESCE(sender.last_name,''),COALESCE(sender.username,'')
 FROM channel_messages cm
-WHERE channel_id = $1 AND id = $2`, channelID, msgID).Scan(
+LEFT JOIN users sender ON sender.id=cm.sender_user_id
+WHERE cm.channel_id = $1 AND cm.id = $2`, channelID, msgID).Scan(
 		&out.Message.ChannelID, &out.Message.ID, &out.Message.SenderUserID, &out.Message.FromPeerType, &out.Message.FromPeerID,
 		&out.Message.Date, &out.Message.Post, &out.Message.Body, &out.Message.PTS, &out.Message.Deleted, &media,
 		&out.Message.ViewsCount, &out.Message.EditDate, &out.Message.Pinned, &messageJSON,
+		&senderFirstName, &senderLastName, &senderUsername,
 	)
 	if err != nil {
 		return out, fmt.Errorf("get group message: %w", err)
 	}
+	out.Message.Sender = admin.NewUserSummary(out.Message.SenderUserID, senderFirstName, senderLastName, senderUsername)
 	out.Message.Media = prettyJSON(media)
 	out.MessageJSON = prettyJSON(messageJSON)
 	out.ChannelJSON, _ = s.rowJSON(ctx, `SELECT row_to_json(c)::jsonb FROM channels c WHERE id = $1`, channelID)

@@ -32,6 +32,7 @@ type ExportResult struct {
 	ExportID         string     `json:"export_id"`
 	Status           string     `json:"status"`
 	ConversationType string     `json:"conversation_type"`
+	Format           string     `json:"format"`
 	RowCount         int        `json:"row_count"`
 	CreatedAt        time.Time  `json:"created_at"`
 	CompletedAt      *time.Time `json:"completed_at"`
@@ -101,7 +102,10 @@ func (s *Service) CreateExport(ctx context.Context, req ExportRequest) (ExportRe
 	req.Actor = strings.TrimSpace(req.Actor)
 	req.Reason = strings.TrimSpace(req.Reason)
 	req.Format = strings.ToLower(strings.TrimSpace(req.Format))
-	if req.IdempotencyKey == "" || len(req.IdempotencyKey) > maxCommandIDLength || req.Actor == "" || req.Reason == "" || req.Format != "csv" {
+	if req.Format == "" {
+		req.Format = "xlsx"
+	}
+	if req.IdempotencyKey == "" || len(req.IdempotencyKey) > maxCommandIDLength || req.Actor == "" || req.Reason == "" || (req.Format != "csv" && req.Format != "xlsx") {
 		return ExportResult{}, fmt.Errorf("invalid export request")
 	}
 	if req.ConversationType == "private" {
