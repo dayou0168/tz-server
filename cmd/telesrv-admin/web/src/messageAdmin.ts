@@ -1,4 +1,4 @@
-import type { GroupMessageRow, MessageRow, PrivateConversationItem, PrivateMessageItem } from "./types";
+import type { GroupMessageRow, MessageRow, MessageSender, PrivateConversationItem, PrivateMessageItem } from "./types";
 
 export type MessageActionContract = {
   preview: string;
@@ -42,6 +42,16 @@ export const privateReadContracts = {
   conversations: "/api/tz/v1/private/conversations",
   messages: "/api/tz/v1/private/messages"
 } as const;
+
+export function senderDisplayName(sender?: MessageSender | null): string {
+  return sender?.display_name?.trim() || "-";
+}
+
+export function senderUsername(sender?: MessageSender | null): string {
+  const username = sender?.username?.trim() || "";
+  if (!username) return "-";
+  return username.startsWith("@") ? username : `@${username}`;
+}
 
 export function toggleSelection(selected: ReadonlySet<number>, id: number, checked: boolean): Set<number> {
   const next = new Set(selected);

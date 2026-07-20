@@ -3,6 +3,7 @@ import http from "node:http";
 const port = Number(process.env.TZ_ADMIN_MOCK_PORT || 2600);
 const previews = new Map();
 const requests = [];
+let exportJob = null;
 
 const account = (ID, FirstName, LastName, Username) => ({
   ID, Phone: `861380000${ID}`, Username, FirstName, LastName,
@@ -37,15 +38,15 @@ const privateConversationItems = [
 ];
 
 const privateMessageItems = [
-  { owner_user_id: 1001, peer_user_id: 1002, message_id: 43, sender_user_id: 1001, sent_at: "2026-07-19T04:02:00Z", outgoing: true, deleted: false, content: "[验收报告.pdf]" },
-  { owner_user_id: 1001, peer_user_id: 1002, message_id: 42, sender_user_id: 1002, sent_at: "2026-07-19T04:01:00Z", outgoing: false, deleted: false, content: "[音频]" },
-  { owner_user_id: 1001, peer_user_id: 1002, message_id: 41, sender_user_id: 1001, sent_at: "2026-07-19T04:00:00Z", outgoing: true, deleted: false, content: "[图片] 图片说明" }
+  { owner_user_id: 1001, peer_user_id: 1002, message_id: 43, sender_user_id: 1001, sender: { id: 1001, display_name: "隔离 账号A", username: "isolated_a" }, sent_at: "2026-07-19T04:02:00Z", outgoing: true, deleted: false, content: "[验收报告.pdf]" },
+  { owner_user_id: 1001, peer_user_id: 1002, message_id: 42, sender_user_id: 1002, sender: { id: 1002, display_name: "隔离 账号B", username: "isolated_b" }, sent_at: "2026-07-19T04:01:00Z", outgoing: false, deleted: false, content: "[音频]" },
+  { owner_user_id: 1001, peer_user_id: 1002, message_id: 41, sender_user_id: 1001, sender: null, sent_at: "2026-07-19T04:00:00Z", outgoing: true, deleted: false, content: "[图片] 图片说明" }
 ];
 
 const groupRows = [
-  { ChannelID: 2001, ID: 11, SenderUserID: 1001, FromPeerType: "channel", FromPeerID: 2001, Date: 1784419200, Post: false, Body: "群图片", PTS: 21, Deleted: false, Media: photo, ViewsCount: 2, EditDate: 0, Pinned: false },
-  { ChannelID: 2001, ID: 12, SenderUserID: 1002, FromPeerType: "channel", FromPeerID: 2001, Date: 1784419260, Post: false, Body: "", PTS: 22, Deleted: false, Media: video, ViewsCount: 2, EditDate: 0, Pinned: false },
-  { ChannelID: 2001, ID: 13, SenderUserID: 1001, FromPeerType: "channel", FromPeerID: 2001, Date: 1784419320, Post: false, Body: "群文件", PTS: 23, Deleted: false, Media: file, ViewsCount: 2, EditDate: 0, Pinned: false }
+  { ChannelID: 2001, ID: 11, SenderUserID: 1001, sender: { id: 1001, display_name: "隔离 账号A", username: "isolated_a" }, FromPeerType: "channel", FromPeerID: 2001, Date: 1784419200, Post: false, Body: "群图片", PTS: 21, Deleted: false, Media: photo, ViewsCount: 2, EditDate: 0, Pinned: false },
+  { ChannelID: 2001, ID: 12, SenderUserID: 1002, sender: { id: 1002, display_name: "隔离 账号B", username: "isolated_b" }, FromPeerType: "channel", FromPeerID: 2001, Date: 1784419260, Post: false, Body: "", PTS: 22, Deleted: false, Media: video, ViewsCount: 2, EditDate: 0, Pinned: false },
+  { ChannelID: 2001, ID: 13, SenderUserID: 1001, sender: null, FromPeerType: "channel", FromPeerID: 2001, Date: 1784419320, Post: false, Body: "群文件", PTS: 23, Deleted: false, Media: file, ViewsCount: 2, EditDate: 0, Pinned: false }
 ];
 
 function send(response, status, body, headers = {}) {
@@ -148,7 +149,7 @@ const server = http.createServer(async (request, response) => {
     const peerUserID = Number(url.searchParams.get("peer_user_id"));
     const items = peerUserID === 1002
       ? cursor ? [privateMessageItems[2]] : privateMessageItems.slice(0, 2)
-      : [{ owner_user_id: 1001, peer_user_id: peerUserID, message_id: 31, sender_user_id: peerUserID, sent_at: "2026-07-18T03:00:00Z", outgoing: false, deleted: false, content: "[视频]" }];
+      : [{ owner_user_id: 1001, peer_user_id: peerUserID, message_id: 31, sender_user_id: peerUserID, sender: null, sent_at: "2026-07-18T03:00:00Z", outgoing: false, deleted: false, content: "[视频]" }];
     return send(response, 200, {
       owner_user_id: Number(url.searchParams.get("owner_user_id")), peer_user_id: peerUserID,
       items, has_more: peerUserID === 1002 && !cursor, next_cursor: peerUserID === 1002 && !cursor ? "message-cursor-2" : ""
@@ -160,11 +161,17 @@ const server = http.createServer(async (request, response) => {
   if (url.pathname === "/api/tz/v1/exports" && request.method === "POST") {
     const body = await readJSON(request);
     requestLog.body = safeRequestBody(body);
-    return send(response, 202, { export_id: "exp-isolated-1", status: "completed", conversation_type: body.conversation_type, row_count: 3, created_at: new Date().toISOString(), completed_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), download_url: null, error_code: null });
+    exportJob = { export_id: "exp-isolated-1", status: "completed", conversation_type: body.conversation_type, format: body.format || "xlsx", row_count: 3, created_at: new Date().toISOString(), completed_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), download_url: null, error_code: null };
+    return send(response, 202, exportJob);
   }
-  if (url.pathname === "/api/tz/v1/exports/exp-isolated-1") return send(response, 200, { export_id: "exp-isolated-1", status: "completed", conversation_type: "private", row_count: 3, created_at: new Date().toISOString(), completed_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), download_url: null, error_code: null });
+  if (url.pathname === "/api/tz/v1/exports/exp-isolated-1") return send(response, 200, exportJob || { export_id: "exp-isolated-1", status: "completed", conversation_type: "private", format: "xlsx", row_count: 3, created_at: new Date().toISOString(), completed_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86_400_000).toISOString(), download_url: null, error_code: null });
   if (url.pathname === "/api/tz/v1/exports/exp-isolated-1/download") {
-    return send(response, 200, "id,content\n41,[图片] 图片说明\n42,[音频]\n43,[验收报告.pdf]\n", { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": "attachment; filename=isolated.csv" });
+    const format = exportJob?.format || "xlsx";
+    const headers = format === "xlsx"
+      ? { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": "attachment; filename=isolated.xlsx" }
+      : { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": "attachment; filename=isolated.csv" };
+    const body = format === "xlsx" ? "mock-xlsx-workbook" : "id,content\n41,[图片] 图片说明\n42,[音频]\n43,[验收报告.pdf]\n";
+    return send(response, 200, body, headers);
   }
 
   if (url.pathname.startsWith("/api/tz/v1/") && request.method === "POST") {

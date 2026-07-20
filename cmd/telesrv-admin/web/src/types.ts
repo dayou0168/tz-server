@@ -112,6 +112,13 @@ export type MessageRow = {
   PTS: number;
   Deleted: boolean;
   Media: string;
+  sender?: MessageSender | null;
+};
+
+export type MessageSender = {
+  id: number;
+  display_name: string;
+  username: string;
 };
 
 export type GroupMessageRow = {
@@ -129,6 +136,7 @@ export type GroupMessageRow = {
   ViewsCount: number;
   EditDate: number;
   Pinned: boolean;
+  sender?: MessageSender | null;
 };
 
 export type UpdateEventRow = {
@@ -260,10 +268,13 @@ export type CreatedAccountDetails = {
   registration_mode: string;
 };
 
+export type ExportFormat = "xlsx" | "csv";
+
 export type ExportJob = {
   export_id: string;
   status: "queued" | "running" | "completed" | "failed" | "expired";
   conversation_type: "private" | "private_owner" | "channel";
+  format: ExportFormat;
   row_count: number;
   created_at: string;
   completed_at: string | null;
@@ -304,6 +315,7 @@ export type PrivateMessageItem = {
   outgoing: boolean;
   deleted: boolean;
   content: string;
+  sender?: MessageSender | null;
 };
 
 export type PrivateMessageListResponse = {

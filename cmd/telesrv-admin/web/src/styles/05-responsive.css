@@ -92,6 +92,7 @@
 
   .deletion-semantics,
   .export-range-grid,
+  .export-summary,
   .export-job {
     grid-template-columns: 1fr;
   }

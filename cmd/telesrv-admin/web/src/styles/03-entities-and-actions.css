@@ -211,7 +211,11 @@
 .selection-column { width: 42px; min-width: 42px; text-align: center; }
 .selection-column input { width: 16px; height: 16px; accent-color: var(--brand); }
 .data-table tr.selected-row td { background: #edf8f5; }
-.message-record-content { max-width: 340px; font-weight: 650; }
+.message-record-table { min-width: 1080px; }
+.group-message-record-table { min-width: 1320px; }
+.sender-name-cell { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.sender-username-cell { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.message-record-content { min-width: 150px; max-width: 280px; font-weight: 650; }
 
 .contract-chip {
   padding: 5px 9px;

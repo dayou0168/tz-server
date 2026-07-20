@@ -6,7 +6,7 @@ import { ExportRecordsButton } from "../components/ExportRecordsButton";
 import { UserPicker } from "../components/EntityPicker";
 import { Alert, Badge, EmptyRow, Metric, PageFrame, QueryPanel } from "../components/ui";
 import { useI18n } from "../i18n";
-import { displayName, displayUsername, formatDate, toInt } from "../lib/format";
+import { displayName, displayPhone, displayUsername, formatDate, toInt } from "../lib/format";
 import {
   mergePrivateConversations,
   mergePrivateMessages,
@@ -14,6 +14,8 @@ import {
   privateRecordIDs,
   selectCurrentPage,
   selectedIDs,
+  senderDisplayName,
+  senderUsername,
   toggleSelection
 } from "../messageAdmin";
 import type { Navigate } from "../routing";
@@ -178,7 +180,15 @@ export function MessagesPage({ navigate }: { navigate: Navigate }) {
     <PageFrame
       title={t("messages.privateTitle")}
       eyebrow="账号视角 / 私聊记录"
-      actions={<ExportRecordsButton disabled={!owner} label="导出该用户全部私聊" target={() => ({ conversation_type: "private_owner", owner_user_id: owner!.ID })} />}
+      actions={<ExportRecordsButton
+        disabled={!owner}
+        title="导出该用户全部私聊"
+        target={() => ({ conversation_type: "private_owner", owner_user_id: owner!.ID })}
+        scope={() => ({
+          subject: `${displayName(owner!)}（${displayPhone(owner!.Phone)}）`,
+          coverage: "该用户与全部对端的私聊记录"
+        })}
+      />}
     >
       {error && <Alert>{error}</Alert>}
       <QueryPanel>
@@ -241,8 +251,12 @@ export function MessagesPage({ navigate }: { navigate: Navigate }) {
             </div>
             <ExportRecordsButton
               disabled={!targetReady}
-              label="导出当前会话"
+              title="导出当前私聊会话"
               target={() => ({ conversation_type: "private", owner_user_id: owner.ID, peer_user_id: selectedConversation.peer_user_id })}
+              scope={() => ({
+                subject: `${displayName(owner)} 与 ${selectedPeerName}`,
+                coverage: "当前指定私聊会话"
+              })}
             />
             {messageHasMore && (
               <button className="btn icon-text" type="button" onClick={() => void loadMessages(owner, selectedConversation, true)} disabled={messageBusy}>
@@ -332,19 +346,19 @@ export function MessagesPage({ navigate }: { navigate: Navigate }) {
           <div className="table-wrap">
             <table className="data-table message-record-table">
               <thead>
-                <tr><th className="selection-column"><span className="sr-only">选择</span></th><th>{t("common.messageId")}</th><th>{t("common.time")}</th><th>{t("common.sender")}</th><th>{t("messages.direction")}</th><th>{t("common.status")}</th><th>{t("messages.body")}</th><th></th></tr>
+                <tr><th className="selection-column"><span className="sr-only">选择</span></th><th>{t("common.messageId")}</th><th>{t("common.time")}</th><th>{t("common.sender")}</th><th>昵称</th><th>Username</th><th>{t("messages.direction")}</th><th>{t("common.status")}</th><th>{t("messages.body")}</th><th></th></tr>
               </thead>
               <tbody>
                 {messages.map((row) => (
                   <tr key={`${row.owner_user_id}-${row.message_id}`} className={selected.has(row.message_id) ? "selected-row" : ""}>
                     <td className="selection-column"><input aria-label={`选择消息 ${row.message_id}`} type="checkbox" checked={selected.has(row.message_id)} onChange={(event) => setSelected((current) => toggleSelection(current, row.message_id, event.target.checked))} /></td>
-                    <td className="mono">{row.message_id}</td><td>{formatDate(row.sent_at) || "-"}</td><td className="mono">{row.sender_user_id}</td><td>{row.outgoing ? t("messages.outgoing") : t("messages.incoming")}</td>
+                    <td className="mono">{row.message_id}</td><td>{formatDate(row.sent_at) || "-"}</td><td className="mono">{row.sender_user_id}</td><td className="sender-name-cell">{senderDisplayName(row.sender)}</td><td className="sender-username-cell">{senderUsername(row.sender)}</td><td>{row.outgoing ? t("messages.outgoing") : t("messages.incoming")}</td>
                     <td>{row.deleted ? <Badge tone="danger">{t("common.deleted")}</Badge> : <Badge>{t("common.survived")}</Badge>}</td>
                     <td className="truncate message-record-content">{row.content || "-"}</td>
                     <td><button className="row-link" onClick={() => navigate(`/messages/private/detail?owner_user_id=${row.owner_user_id}&msg_id=${row.message_id}`)}>{t("common.detail")} <ChevronRight size={14} /></button></td>
                   </tr>
                 ))}
-                {!messageBusy && messages.length === 0 && <EmptyRow colSpan={8} />}
+                {!messageBusy && messages.length === 0 && <EmptyRow colSpan={10} />}
               </tbody>
             </table>
           </div>

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test tests/messageAdmin.test.ts tests/privateConversationUi.test.ts tests/accountAdmin.test.ts tests/accountNavigation.test.ts tests/accountPasswordUi.test.ts",
+    "test": "node --experimental-strip-types --test tests/messageAdmin.test.ts tests/privateConversationUi.test.ts tests/exportRecords.test.ts tests/senderMetadata.test.ts tests/accountAdmin.test.ts tests/accountNavigation.test.ts tests/accountPasswordUi.test.ts",
     "test:mock-server": "node tests/mock-admin-server.mjs"
   },
   "dependencies": {

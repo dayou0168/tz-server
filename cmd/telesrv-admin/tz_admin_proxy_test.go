@@ -112,6 +112,45 @@ func TestTZAdminProxyForwardsPrivateReadCursorQuery(t *testing.T) {
 	}
 }
 
+func TestTZAdminProxyForwardsExcelExportFormatAndIdempotencyKey(t *testing.T) {
+	var gotPath, gotAuthorization, gotIdempotencyKey string
+	var gotBody map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuthorization = r.Header.Get("Authorization")
+		gotIdempotencyKey = r.Header.Get("Idempotency-Key")
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Fatalf("decode upstream body: %v", err)
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"export_id": "exp-xlsx-1",
+			"status":    "queued",
+			"format":    "xlsx",
+		})
+	}))
+	defer upstream.Close()
+
+	s := &server{cfg: uiConfig{AdminAPIURL: upstream.URL, AdminAPIToken: "private-token"}}
+	req := httptest.NewRequest(http.MethodPost, "/api/tz/v1/exports", strings.NewReader(`{"conversation_type":"private_owner","owner_user_id":1001,"reason":"archive","format":"xlsx"}`))
+	req.Header.Set("Idempotency-Key", "export-xlsx-command-1")
+	req = req.WithContext(context.WithValue(req.Context(), actorKey{}, "console-admin"))
+	res := httptest.NewRecorder()
+
+	s.handleTZAdminAPIProxy(res, req)
+	if res.Code != http.StatusAccepted {
+		t.Fatalf("status = %d body=%s", res.Code, res.Body.String())
+	}
+	if gotPath != "/v1/exports" || gotAuthorization != "Bearer private-token" {
+		t.Fatalf("path=%q authorization=%q", gotPath, gotAuthorization)
+	}
+	if gotIdempotencyKey != "export-xlsx-command-1" {
+		t.Fatalf("idempotency key = %q", gotIdempotencyKey)
+	}
+	if gotBody["format"] != "xlsx" || gotBody["actor"] != "console-admin" {
+		t.Fatalf("forwarded body = %#v", gotBody)
+	}
+}
+
 func TestTZAdminProxyInjectsAuthenticatedActorForAccountPreview(t *testing.T) {
 	t.Helper()
 	var gotPath, gotAuthorization string

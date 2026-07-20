@@ -10,6 +10,8 @@ import {
   privateRecordIDs,
   selectCurrentPage,
   selectedIDs,
+  senderDisplayName,
+  senderUsername,
   toggleSelection
 } from "../src/messageAdmin.ts";
 
@@ -54,6 +56,21 @@ describe("page selection", () => {
     const next = toggleSelection(previous, 2, true);
     assert.deepEqual([...previous], [1]);
     assert.deepEqual(selectedIDs(next), [1, 2]);
+  });
+});
+
+describe("message sender display", () => {
+  it("formats a sender name and username without changing the source value", () => {
+    const sender = { id: 1001, display_name: "隔离账号", username: "isolated_user" };
+    assert.equal(senderDisplayName(sender), "隔离账号");
+    assert.equal(senderUsername(sender), "@isolated_user");
+    assert.equal(sender.username, "isolated_user");
+  });
+
+  it("uses a dash when sender metadata is absent", () => {
+    assert.equal(senderDisplayName(null), "-");
+    assert.equal(senderUsername(undefined), "-");
+    assert.equal(senderUsername({ id: 1002, display_name: "", username: "" }), "-");
   });
 });
 

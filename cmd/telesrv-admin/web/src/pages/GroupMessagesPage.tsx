@@ -7,7 +7,7 @@ import { ChannelPicker } from "../components/EntityPicker";
 import { Alert, Badge, EmptyRow, Metric, PageFrame, QueryPanel } from "../components/ui";
 import { useI18n } from "../i18n";
 import { channelKind, formatUnix, toInt } from "../lib/format";
-import { groupMessageIDs, mediaPlaceholder, messageActionContracts, messageRecordText, selectCurrentPage, selectedIDs, toggleSelection } from "../messageAdmin";
+import { groupMessageIDs, mediaPlaceholder, messageActionContracts, messageRecordText, selectCurrentPage, selectedIDs, senderDisplayName, senderUsername, toggleSelection } from "../messageAdmin";
 import type { Navigate } from "../routing";
 import type { ChannelRow, GroupMessageListResponse } from "../types";
 
@@ -56,7 +56,12 @@ export function GroupMessagesPage({ navigate }: { navigate: Navigate }) {
   }
 
   return (
-    <PageFrame title={t("messages.groupTitle")} eyebrow={t("messages.groupEyebrow")} actions={<ExportRecordsButton disabled={!channel} label="导出群聊记录" target={() => ({ conversation_type: "channel", channel_id: channel!.ID })} />}>
+    <PageFrame title={t("messages.groupTitle")} eyebrow={t("messages.groupEyebrow")} actions={<ExportRecordsButton
+      disabled={!channel}
+      title="导出群聊记录"
+      target={() => ({ conversation_type: "channel", channel_id: channel!.ID })}
+      scope={() => ({ subject: channel!.Title || `群聊 ${channel!.ID}`, coverage: "当前群聊的聊天记录" })}
+    />}>
       {error && <Alert>{error}</Alert>}
       <QueryPanel>
         <div className="message-selector-grid single"><ChannelPicker label={t("messages.channelGroup")} value={channel} onChange={changeChannel} /></div>
@@ -125,19 +130,19 @@ export function GroupMessagesPage({ navigate }: { navigate: Navigate }) {
       </div>
 
       <div className="table-wrap">
-        <table className="data-table message-record-table">
-          <thead><tr><th className="selection-column"><span className="sr-only">选择</span></th><th>{t("common.messageId")}</th><th>{t("common.time")}</th><th>{t("common.sender")}</th><th>From Peer</th><th>PTS</th><th>{t("common.views")}</th><th>{t("common.status")}</th><th>{t("messages.body")}</th><th></th></tr></thead>
+        <table className="data-table message-record-table group-message-record-table">
+          <thead><tr><th className="selection-column"><span className="sr-only">选择</span></th><th>{t("common.messageId")}</th><th>{t("common.time")}</th><th>{t("common.sender")}</th><th>昵称</th><th>Username</th><th>From Peer</th><th>PTS</th><th>{t("common.views")}</th><th>{t("common.status")}</th><th>{t("messages.body")}</th><th></th></tr></thead>
           <tbody>
             {rows.map((row) => (
               <tr key={`${row.ChannelID}-${row.ID}`} className={selected.has(row.ID) ? "selected-row" : ""}>
                 <td className="selection-column"><input aria-label={`选择群聊消息 ${row.ID}`} type="checkbox" checked={selected.has(row.ID)} onChange={(event) => setSelected((current) => toggleSelection(current, row.ID, event.target.checked))} /></td>
-                <td className="mono">{row.ID}</td><td>{formatUnix(row.Date)}</td><td className="mono">{row.SenderUserID}</td><td className="mono">{row.FromPeerType}:{row.FromPeerID}</td><td>{row.PTS}</td><td>{row.ViewsCount}</td>
+                <td className="mono">{row.ID}</td><td>{formatUnix(row.Date)}</td><td className="mono">{row.SenderUserID}</td><td className="sender-name-cell">{senderDisplayName(row.sender)}</td><td className="sender-username-cell">{senderUsername(row.sender)}</td><td className="mono">{row.FromPeerType}:{row.FromPeerID}</td><td>{row.PTS}</td><td>{row.ViewsCount}</td>
                 <td>{row.Deleted ? <Badge tone="danger">{t("common.deleted")}</Badge> : row.Pinned ? <Badge tone="warn">{t("messages.pinned")}</Badge> : <Badge>{t("common.survived")}</Badge>}</td>
                 <td className="truncate message-record-content">{messageRecordText(row.Body, row.Media)}</td>
                 <td><button className="row-link" onClick={() => navigate(`/messages/groups/detail?channel_id=${row.ChannelID}&msg_id=${row.ID}`)}>{t("common.detail")} <ChevronRight size={14} /></button></td>
               </tr>
             ))}
-            {rows.length === 0 && <EmptyRow colSpan={10} />}
+            {rows.length === 0 && <EmptyRow colSpan={12} />}
           </tbody>
         </table>
       </div>

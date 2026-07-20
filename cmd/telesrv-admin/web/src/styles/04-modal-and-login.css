@@ -154,6 +154,10 @@
 .high-risk-confirm { padding: 10px; background: #fff7f6; border: 1px solid #e6aaa4; border-radius: 8px; }
 .high-risk-confirm input { border-color: #d98f87; }
 .export-range-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.export-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; overflow: hidden; background: var(--line); border: 1px solid var(--line); border-radius: 8px; }
+.export-summary > div { display: grid; min-width: 0; gap: 4px; padding: 9px 10px; background: #f8fbfa; }
+.export-summary span { color: var(--muted); font-size: 11px; }
+.export-summary strong { overflow-wrap: anywhere; }
 .export-job { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; overflow: hidden; background: var(--line); border: 1px solid var(--line); border-radius: 8px; }
 .export-job > div { display: grid; min-width: 0; gap: 4px; padding: 9px 10px; background: #ffffff; }
 .export-job span { color: var(--muted); font-size: 11px; }

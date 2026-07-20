@@ -5,7 +5,7 @@ import { ActionButton } from "../components/ActionButton";
 import { Alert, Badge, EmptyRow, JsonBlock, LoadingSurface, PageFrame, SectionHead, SplitLayout, Summary } from "../components/ui";
 import { useI18n } from "../i18n";
 import { formatDate, formatUnix } from "../lib/format";
-import { messageRecordText } from "../messageAdmin";
+import { messageRecordText, senderDisplayName, senderUsername } from "../messageAdmin";
 import type { Navigate } from "../routing";
 import type { MessageDetail } from "../types";
 
@@ -47,7 +47,7 @@ export function MessageDetailPage({ ownerUserID, msgID, navigate }: { ownerUserI
             <section className="entity-head">
               <div>
                 <div className="entity-title">{t("messages.ownerPeerTitle", { owner: msg.OwnerUserID, peer: msg.PeerID })}</div>
-                <div className="entity-subtitle">{t("messages.senderSubtitle", { sender: msg.FromUserID, date: formatUnix(msg.Date) })}</div>
+                <div className="entity-subtitle">{t("messages.senderSubtitle", { sender: msg.FromUserID, date: formatUnix(msg.Date) })} · {senderDisplayName(msg.sender)} · {senderUsername(msg.sender)}</div>
               </div>
               <div className="entity-badges">
                 {msg.Deleted ? <Badge tone="danger">{t("common.deleted")}</Badge> : <Badge>{t("common.survived")}</Badge>}
@@ -59,6 +59,8 @@ export function MessageDetailPage({ ownerUserID, msgID, navigate }: { ownerUserI
               <Summary label={t("messages.boxID")} value={String(msg.BoxID)} mono />
               <Summary label={t("messages.privateMessageID")} value={String(msg.PrivateMessageID)} mono />
               <Summary label={t("messages.messageSender")} value={String(msg.MessageSenderID)} mono />
+              <Summary label="发送方昵称" value={senderDisplayName(msg.sender)} />
+              <Summary label="发送方 Username" value={senderUsername(msg.sender)} />
               <Summary label={t("common.time")} value={formatUnix(msg.Date)} />
               <Summary label="页面显示内容" value={messageRecordText(msg.Body, msg.Media)} />
             </div>
