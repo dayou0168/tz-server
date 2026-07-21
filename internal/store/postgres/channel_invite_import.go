@@ -9,6 +9,31 @@ import (
 	"telesrv/internal/domain"
 )
 
+// ResolvePublicInvite returns the viewer-independent preview projection for an
+// invite that can still be used. All terminal invite states collapse to not
+// found so the public Web surface does not reveal why a credential is invalid.
+func (s *ChannelStore) ResolvePublicInvite(ctx context.Context, hash string, date int) (domain.Channel, domain.ChannelInvite, bool, error) {
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		return domain.Channel{}, domain.ChannelInvite{}, false, nil
+	}
+	if date == 0 {
+		date = nowUnix()
+	}
+	channel, invite, err := s.getInviteByHash(ctx, s.db, hash)
+	if errors.Is(err, domain.ErrInviteHashInvalid) {
+		return domain.Channel{}, domain.ChannelInvite{}, false, nil
+	}
+	if err != nil {
+		return domain.Channel{}, domain.ChannelInvite{}, false, err
+	}
+	if (invite.ExpireDate > 0 && invite.ExpireDate <= date) ||
+		(invite.UsageLimit > 0 && invite.UsageCount >= invite.UsageLimit) {
+		return domain.Channel{}, domain.ChannelInvite{}, false, nil
+	}
+	return channel, invite, true, nil
+}
+
 func (s *ChannelStore) CheckInvite(ctx context.Context, userID int64, hash string, date int) (domain.CheckChannelInviteResult, error) {
 	if userID == 0 || strings.TrimSpace(hash) == "" {
 		return domain.CheckChannelInviteResult{}, domain.ErrInviteHashEmpty

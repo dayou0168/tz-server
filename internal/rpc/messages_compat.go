@@ -386,6 +386,15 @@ func (r *Router) resolveWebPageForRequest(ctx context.Context, url string) (doma
 	if page, ok := r.resolveAIComposeStyleWebPage(ctx, url); ok {
 		return page, true
 	}
+	if r.deps.LinkPreviews != nil {
+		viewerUserID, _, err := r.currentUserID(ctx)
+		if err == nil {
+			page, handled, err := r.deps.LinkPreviews.Resolve(ctx, viewerUserID, url)
+			if handled {
+				return page, err == nil
+			}
+		}
+	}
 	if r.deps.Files == nil {
 		return domain.MessageWebPage{}, false
 	}

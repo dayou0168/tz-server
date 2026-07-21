@@ -81,12 +81,27 @@ func (r *Router) enqueueWebPageResolve(job webPageResolveJob) {
 // 瞬时抓取失败返回 error（消息留 pending，不毒化热门链接）；幂等冲突（消息已删/已改/已被
 // 解析）经 ErrMessageNotModified 静默成功。done 与 empty 两态都替换（empty 让客户端停止转圈）。
 func (r *Router) resolvePendingWebPage(ctx context.Context, job webPageResolveJob) error {
-	if r.deps.Files == nil {
-		return nil
+	var resolved domain.MessageWebPage
+	if r.deps.LinkPreviews != nil {
+		// Message media is shared by every recipient. Persist only the anonymous
+		// projection; interactive previews above are resolved per authenticated viewer.
+		page, handled, err := r.deps.LinkPreviews.Resolve(ctx, 0, job.url)
+		if err != nil {
+			return err
+		}
+		if handled {
+			resolved = page
+		}
 	}
-	resolved, err := r.deps.Files.ResolveWebPage(ctx, job.url)
-	if err != nil {
-		return err
+	if resolved.State == "" {
+		if r.deps.Files == nil {
+			return nil
+		}
+		page, err := r.deps.Files.ResolveWebPage(ctx, job.url)
+		if err != nil {
+			return err
+		}
+		resolved = page
 	}
 	// 保留发送时占位上的 wrapper 偏好（force large/small），它们不在抓取结果里。
 	resolved.ForceLargeMedia = job.forceLarge
@@ -122,7 +137,7 @@ func (r *Router) resolvePendingWebPage(ctx context.Context, job webPageResolveJo
 		if r.deps.Messages == nil {
 			return nil
 		}
-		_, err = r.deps.Messages.EditMessage(ctx, job.senderID, domain.EditMessageRequest{
+		_, err := r.deps.Messages.EditMessage(ctx, job.senderID, domain.EditMessageRequest{
 			OwnerUserID:       job.senderID,
 			Peer:              job.peer,
 			ID:                job.msgID,

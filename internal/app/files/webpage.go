@@ -73,14 +73,34 @@ const (
 )
 
 type webpageFetcher struct {
-	client     *http.Client
-	maxBytes   int64
-	rateLimit  int
-	cache      *readmodelcache.Cache[int64, domain.MessageWebPage]
-	refreshSem chan struct{}
+	client         *http.Client
+	maxBytes       int64
+	rateLimit      int
+	firstPartyBase *url.URL
+	cache          *readmodelcache.Cache[int64, domain.MessageWebPage]
+	refreshSem     chan struct{}
 
 	mu         sync.Mutex
 	fetchTimes []time.Time
+}
+
+// WithFirstPartyWebPageBaseURL marks the deployment's own public-link origin.
+// Those links are resolved fresh and never read from or written to the durable
+// webpage cache, because invite revocation and username ownership can change.
+func WithFirstPartyWebPageBaseURL(raw string) Option {
+	return func(s *Service) {
+		if s == nil || s.webpage == nil {
+			return
+		}
+		normalized, ok := domain.NormalizeWebPageURL(raw)
+		if !ok {
+			return
+		}
+		base, err := url.Parse(normalized)
+		if err == nil {
+			s.webpage.firstPartyBase = base
+		}
+	}
 }
 
 // WithWebPagePreview 启用链接预览抓取。maxBytes<=0 / ratePerMin<=0 用默认。SSRF 防护恒开。
@@ -216,6 +236,9 @@ func (s *Service) LookupWebPage(ctx context.Context, rawURL string) (domain.Mess
 	if !ok {
 		return domain.MessageWebPage{}, false
 	}
+	if s.webpage.isFirstPartyURL(normalized) {
+		return domain.MessageWebPage{}, false
+	}
 	urlHash := domain.WebPageURLHash(normalized)
 	if page, ok := s.webpage.cache.Peek(urlHash); ok {
 		return page, true
@@ -239,6 +262,9 @@ func (s *Service) ResolveWebPage(ctx context.Context, rawURL string) (domain.Mes
 		return domain.MessageWebPage{}, ErrWebPagePreviewInvalid
 	}
 	urlHash := domain.WebPageURLHash(normalized)
+	if s.webpage.isFirstPartyURL(normalized) {
+		return s.webpage.resolve(ctx, s, normalized, urlHash)
+	}
 	return s.webpage.cache.GetOrLoad(ctx, urlHash, func() (domain.MessageWebPage, error) {
 		// L3 durable 命中：直接复用，跨实例去重；超龄则后台刷新（返回旧卡片不阻塞）。
 		if page, refreshedAt, found, err := s.media.GetWebPageByURLHash(ctx, urlHash); err == nil && found {
@@ -256,6 +282,19 @@ func (s *Service) ResolveWebPage(ctx context.Context, rawURL string) (domain.Mes
 		}
 		return page, nil
 	})
+}
+
+func (f *webpageFetcher) isFirstPartyURL(raw string) bool {
+	if f == nil || f.firstPartyBase == nil {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, f.firstPartyBase.Scheme) || !strings.EqualFold(u.Host, f.firstPartyBase.Host) {
+		return false
+	}
+	basePath := strings.TrimRight(f.firstPartyBase.EscapedPath(), "/")
+	path := u.EscapedPath()
+	return basePath == "" || path == basePath || strings.HasPrefix(path, basePath+"/")
 }
 
 // maybeRefresh 在卡片超过 webPageRefreshTTL 龄时后台 stale-while-revalidate 刷新一次。

@@ -128,3 +128,40 @@ func TestResolvePendingWebPageSwapsCard(t *testing.T) {
 		t.Errorf("edit_date = %d, want 0 (no 'edited' marker)", got.EditDate)
 	}
 }
+
+func TestResolvePendingFirstPartyWebPagePersistsAnonymousProjection(t *testing.T) {
+	const url = "https://links.example.test/Alice"
+	firstParty := &captureFirstPartyLinkPreviews{
+		page: domain.MessageWebPage{
+			State: domain.MessageWebPageStateDone,
+			ID:    domain.WebPageURLHash(url),
+			URL:   url,
+			Type:  "telegram_user",
+			Title: "Alice",
+		},
+		handled: true,
+	}
+	files := &fakeFiles{resolveWebPageFn: func(string) (domain.MessageWebPage, error) {
+		t.Fatal("handled first-party message card must not fall back to public HTML fetching")
+		return domain.MessageWebPage{}, nil
+	}}
+	messages := &captureMessages{}
+	r := &Router{deps: Deps{Files: files, LinkPreviews: firstParty, Messages: messages}}
+
+	err := r.resolvePendingWebPage(context.Background(), webPageResolveJob{
+		senderID:   6101,
+		peer:       domain.Peer{Type: domain.PeerTypeUser, ID: 6102},
+		msgID:      17,
+		expectedID: domain.WebPageURLHash(url),
+		url:        url,
+	})
+	if err != nil {
+		t.Fatalf("resolvePendingWebPage: %v", err)
+	}
+	if firstParty.viewerUserID != 0 {
+		t.Fatalf("persisted first-party preview viewer=%d, want anonymous", firstParty.viewerUserID)
+	}
+	if messages.editReq.Media == nil || messages.editReq.Media.WebPage == nil || messages.editReq.Media.WebPage.Title != "Alice" {
+		t.Fatalf("persisted media = %+v", messages.editReq.Media)
+	}
+}

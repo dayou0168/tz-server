@@ -14,6 +14,19 @@ import (
 	"telesrv/internal/store/memory"
 )
 
+type captureFirstPartyLinkPreviews struct {
+	viewerUserID int64
+	rawURL       string
+	page         domain.MessageWebPage
+	handled      bool
+}
+
+func (f *captureFirstPartyLinkPreviews) Resolve(_ context.Context, viewerUserID int64, rawURL string) (domain.MessageWebPage, bool, error) {
+	f.viewerUserID = viewerUserID
+	f.rawURL = rawURL
+	return f.page, f.handled, nil
+}
+
 // TestWebPagePreviewMedia 验证 getWebPagePreview 的 media 决策：done 卡片→messageMediaWebPage，
 // 无链接/解析失败/非 done 一律 messageMediaEmpty（绝不返回 pending、绝不报错）。
 func TestWebPagePreviewMedia(t *testing.T) {
@@ -73,6 +86,44 @@ func TestWebPagePreviewMedia(t *testing.T) {
 			t.Fatalf("media = %T, want empty for empty-state webpage", media)
 		}
 	})
+}
+
+func TestFirstPartyWebPagePreviewUsesViewerAndStopsFallback(t *testing.T) {
+	const viewerUserID int64 = 5101
+	const previewURL = "https://links.example.test/Alice"
+	ctx := WithUserID(context.Background(), viewerUserID)
+	firstParty := &captureFirstPartyLinkPreviews{
+		page: domain.MessageWebPage{
+			State: domain.MessageWebPageStateDone,
+			ID:    51,
+			URL:   previewURL,
+			Type:  "telegram_user",
+			Title: "Alice",
+		},
+		handled: true,
+	}
+	files := &fakeFiles{
+		lookupWebPageFn: func(string) (domain.MessageWebPage, bool) {
+			t.Fatal("first-party preview must not read the shared webpage cache")
+			return domain.MessageWebPage{}, false
+		},
+		resolveWebPageFn: func(string) (domain.MessageWebPage, error) {
+			t.Fatal("first-party preview must not fall back to public HTML fetching")
+			return domain.MessageWebPage{}, nil
+		},
+	}
+	r := &Router{deps: Deps{Files: files, LinkPreviews: firstParty}}
+
+	page, ok := r.resolveWebPageForRequest(ctx, previewURL)
+	if !ok || page.Type != "telegram_user" || firstParty.viewerUserID != viewerUserID || firstParty.rawURL != previewURL {
+		t.Fatalf("page=%+v ok=%v viewer=%d url=%q", page, ok, firstParty.viewerUserID, firstParty.rawURL)
+	}
+
+	firstParty.page = domain.MessageWebPage{State: domain.MessageWebPageStateEmpty, ID: 52, URL: previewURL}
+	page, ok = r.resolveWebPageForRequest(ctx, previewURL)
+	if !ok || page.State != domain.MessageWebPageStateEmpty {
+		t.Fatalf("invalid first-party page=%+v ok=%v, want handled empty", page, ok)
+	}
 }
 
 func TestAIComposeStyleWebPagePreview(t *testing.T) {

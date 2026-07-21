@@ -3,6 +3,7 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"html/template"
@@ -29,6 +30,7 @@ type Config struct {
 	StickerSets   StickerSetResolver
 	Users         UsernameResolver
 	Channels      PublicChannelResolver
+	Invites       PublicInviteResolver
 	Privacy       AnonymousPrivacyResolver
 	Photos        ProfilePhotoResolver
 }
@@ -45,6 +47,13 @@ type UsernameResolver interface {
 // projection. viewerUserID is always zero for this anonymous Web endpoint.
 type PublicChannelResolver interface {
 	ResolvePublicChannelUsername(ctx context.Context, viewerUserID int64, username string) (domain.Channel, bool, error)
+}
+
+// PublicInviteResolver returns only the current public preview projection for
+// an active invite. Invalid, revoked, expired, and exhausted invites are all
+// reported as not found so the public endpoint cannot distinguish them.
+type PublicInviteResolver interface {
+	ResolvePublicInvite(ctx context.Context, hash string, date int) (domain.Channel, domain.ChannelInvite, bool, error)
 }
 
 type AnonymousPrivacyResolver interface {
@@ -135,6 +144,7 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		stickerSets:   cfg.StickerSets,
 		users:         cfg.Users,
 		channels:      cfg.Channels,
+		invites:       cfg.Invites,
 		privacy:       cfg.Privacy,
 		photos:        cfg.Photos,
 		publicBaseURL: cfg.PublicBaseURL,
@@ -145,12 +155,12 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
-	mux.HandleFunc("GET /_public/avatar/{username}/{photoID}", h.publicAvatar)
+	mux.HandleFunc("GET /_public/avatar/{username}", h.publicAvatar)
 	mux.HandleFunc("GET /addstickers/{shortName}", h.addStickers)
 	mux.HandleFunc("GET /addemoji/{shortName}", h.addEmoji)
 	mux.HandleFunc("GET /addlist/{slug}", h.addList)
-	mux.HandleFunc("GET /{username}", h.usernameLink)
-	mux.HandleFunc("GET /{username}/{$}", h.usernameLink)
+	mux.HandleFunc("GET /{username}", h.publicPeerLink)
+	mux.HandleFunc("GET /{username}/{$}", h.publicPeerLink)
 	return publicSecurityHeaders(mux), nil
 }
 
@@ -158,6 +168,7 @@ type handler struct {
 	stickerSets   StickerSetResolver
 	users         UsernameResolver
 	channels      PublicChannelResolver
+	invites       PublicInviteResolver
 	privacy       AnonymousPrivacyResolver
 	photos        ProfilePhotoResolver
 	publicBaseURL string
@@ -205,6 +216,92 @@ func (h *handler) addList(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (h *handler) publicPeerLink(w http.ResponseWriter, r *http.Request) {
+	value := strings.TrimSpace(r.PathValue("username"))
+	if strings.HasPrefix(value, "+") {
+		r.SetPathValue("invite", strings.TrimPrefix(value, "+"))
+		h.inviteLink(w, r)
+		return
+	}
+	h.usernameLink(w, r)
+}
+
+func (h *handler) inviteLink(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	hash := strings.TrimSpace(r.PathValue("invite"))
+	if !validInviteHashPath(hash) || h.invites == nil {
+		h.serveInviteNotFound(w)
+		return
+	}
+	channel, invite, found, err := h.invites.ResolvePublicInvite(r.Context(), hash, int(time.Now().Unix()))
+	if err != nil {
+		// Invite hashes are credentials. Never attach the request path or hash to logs.
+		h.logger.Error("Public invite lookup failed")
+		http.Error(w, "invite lookup failed", http.StatusInternalServerError)
+		return
+	}
+	if !found || !publicInviteChannel(channel) {
+		h.serveInviteNotFound(w)
+		return
+	}
+	if r.URL.RawQuery == "preview=avatar" {
+		h.publicInviteAvatar(w, r, channel)
+		return
+	}
+	if r.URL.RawQuery != "" {
+		http.Error(w, "invalid invite preview query", http.StatusBadRequest)
+		return
+	}
+	if err := validatePublicPeerText(channel.Title, channel.About); err != nil {
+		h.logger.Error("Public invite channel has invalid preview text", zap.Error(err))
+		http.Error(w, "invite preview unavailable", http.StatusInternalServerError)
+		return
+	}
+	description := publicInviteDescription(h.appName, channel)
+	data := invitePageData{
+		AppName:     h.appName,
+		AppInitial:  appInitial(h.appName),
+		AppSchemeJS: template.JS(strconv.Quote(h.appScheme)),
+		Title:       strings.TrimSpace(channel.Title),
+		Description: description,
+		WebPageType: inviteWebPageType(channel, invite),
+		ButtonLabel: inviteButtonLabel(channel, invite),
+		HasPhoto:    channel.PhotoID != 0 && h.photos != nil,
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, no-store")
+	if err := inviteLandingTemplate.Execute(w, data); err != nil {
+		h.logger.Error("Render public invite page failed", zap.Error(err))
+	}
+}
+
+func (h *handler) serveInviteNotFound(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusNotFound)
+	if err := inviteNotFoundTemplate.Execute(w, struct{ AppName string }{AppName: h.appName}); err != nil {
+		h.logger.Error("Render public invite not-found page failed", zap.Error(err))
+	}
+}
+
+func (h *handler) publicInviteAvatar(w http.ResponseWriter, r *http.Request, channel domain.Channel) {
+	if h.photos == nil || channel.PhotoID == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	photo, found, err := h.photos.GetPhoto(r.Context(), channel.PhotoID)
+	if err != nil {
+		h.logger.Error("Public invite avatar lookup failed")
+		http.Error(w, "avatar lookup failed", http.StatusInternalServerError)
+		return
+	}
+	if !found || photo.ID != channel.PhotoID {
+		http.NotFound(w, r)
+		return
+	}
+	h.servePublicPhoto(w, r, photo)
+}
+
 func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.PathValue("username"))
 	if !validUsernamePath(username) {
@@ -241,6 +338,7 @@ func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 		Verified:     peer.verified,
 		Extra:        peer.extra(),
 		Description:  description,
+		WebPageType:  peer.webPageType(),
 		CanonicalURL: h.publicUsernameURL(peer.username),
 		HomeURL:      h.publicBaseURL + "/",
 		AppURL:       template.URL(app),
@@ -250,7 +348,7 @@ func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 		Initials:     peer.initials(),
 	}
 	if peer.hasPhoto {
-		data.PhotoURL = h.publicAvatarURL(peer.username, peer.photo.ID)
+		data.PhotoURL = h.publicAvatarURL(peer.username)
 	}
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -263,9 +361,9 @@ func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 const maxPublicAvatarBytes = 4 << 20
 
 func (h *handler) publicAvatar(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	username := strings.TrimSpace(r.PathValue("username"))
-	photoID, err := strconv.ParseInt(r.PathValue("photoID"), 10, 64)
-	if err != nil || photoID <= 0 || !validUsernamePath(username) || h.photos == nil {
+	if !validUsernamePath(username) || h.photos == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -275,36 +373,34 @@ func (h *handler) publicAvatar(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "avatar lookup failed", http.StatusInternalServerError)
 		return
 	}
-	if !found || !peer.hasPhoto || peer.photo.ID != photoID {
+	if !found || !peer.hasPhoto {
 		http.NotFound(w, r)
 		return
 	}
-	size, inline, ok := bestPublicPhotoSize(peer.photo.Sizes)
+	h.servePublicPhoto(w, r, peer.photo)
+}
+
+func (h *handler) servePublicPhoto(w http.ResponseWriter, r *http.Request, photo domain.Photo) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	size, inline, ok := bestPublicPhotoSize(photo.Sizes)
 	if !ok {
 		http.NotFound(w, r)
-		return
-	}
-	etag := fmt.Sprintf("\"public-avatar-%d-%s-%d\"", peer.photo.ID, size.Type, size.Size)
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "public, max-age=300, must-revalidate")
-	if r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	data := inline
 	mimeType := ""
 	if len(data) == 0 {
 		chunk, found, err := h.photos.GetFile(r.Context(), domain.FileDownloadRequest{
-			LocationKey: fmt.Sprintf("photo:%d:%s", peer.photo.ID, size.Type),
+			LocationKey: fmt.Sprintf("photo:%d:%s", photo.ID, size.Type),
 			Limit:       maxPublicAvatarBytes + 1,
 		})
 		if err != nil {
-			h.logger.Error("Read public avatar blob failed", zap.String("username", username), zap.Int64("photo_id", photoID), zap.Error(err))
+			h.logger.Error("Read public avatar blob failed")
 			http.Error(w, "avatar read failed", http.StatusInternalServerError)
 			return
 		}
 		if !found || chunk.Total <= 0 || chunk.Total > maxPublicAvatarBytes || int64(len(chunk.Bytes)) != chunk.Total {
-			h.logger.Warn("Public avatar blob is missing or outside bounds", zap.String("username", username), zap.Int64("photo_id", photoID), zap.Int64("total", chunk.Total), zap.Int("bytes", len(chunk.Bytes)))
+			h.logger.Warn("Public avatar blob is missing or outside bounds", zap.Int64("total", chunk.Total), zap.Int("bytes", len(chunk.Bytes)))
 			http.NotFound(w, r)
 			return
 		}
@@ -317,14 +413,21 @@ func (h *handler) publicAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 	detected := http.DetectContentType(data)
 	if !safePublicImageType(detected) {
-		h.logger.Warn("Public avatar blob is not a safe raster image", zap.String("username", username), zap.Int64("photo_id", photoID), zap.String("detected_type", detected), zap.String("stored_type", mimeType))
+		h.logger.Warn("Public avatar blob is not a safe raster image", zap.String("detected_type", detected), zap.String("stored_type", mimeType))
 		http.NotFound(w, r)
+		return
+	}
+	sum := sha256.Sum256(data)
+	etag := fmt.Sprintf("\"public-avatar-%x\"", sum[:12])
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	w.Header().Set("Content-Type", detected)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	if peer.photo.Date > 0 {
-		w.Header().Set("Last-Modified", time.Unix(int64(peer.photo.Date), 0).UTC().Format(http.TimeFormat))
+	if photo.Date > 0 {
+		w.Header().Set("Last-Modified", time.Unix(int64(photo.Date), 0).UTC().Format(http.TimeFormat))
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
@@ -384,8 +487,8 @@ func (h *handler) publicUsernameURL(username string) string {
 	return h.publicBaseURL + "/" + url.PathEscape(username)
 }
 
-func (h *handler) publicAvatarURL(username string, photoID int64) string {
-	return h.publicBaseURL + "/_public/avatar/" + url.PathEscape(username) + "/" + strconv.FormatInt(photoID, 10)
+func (h *handler) publicAvatarURL(username string) string {
+	return h.publicBaseURL + "/_public/avatar/" + url.PathEscape(username)
 }
 
 type publicPeerKind string
@@ -451,22 +554,28 @@ func (h *handler) publicUserPeer(ctx context.Context, requested string, u domain
 	if err := validatePublicPeerText(title, u.About); err != nil {
 		return publicPeer{}, false, fmt.Errorf("invalid public user %q: %w", u.Username, err)
 	}
-	about := strings.TrimSpace(u.About)
-	photoKind := domain.ProfilePhotoKindProfile
-	if !u.Bot && h.privacy != nil {
+	about := ""
+	photoVisible := u.Bot
+	if u.Bot {
+		about = strings.TrimSpace(u.About)
+	} else if h.privacy != nil {
 		visible, err := h.privacy.CanSeeAnonymous(ctx, u.ID, domain.PrivacyKeyAbout)
 		if err != nil {
 			return publicPeer{}, false, fmt.Errorf("evaluate public about privacy: %w", err)
 		}
 		if !visible {
 			about = ""
+		} else {
+			about = strings.TrimSpace(u.About)
 		}
 		visible, err = h.privacy.CanSeeAnonymous(ctx, u.ID, domain.PrivacyKeyProfilePhoto)
 		if err != nil {
 			return publicPeer{}, false, fmt.Errorf("evaluate public profile photo privacy: %w", err)
 		}
 		if !visible {
-			photoKind = domain.ProfilePhotoKindFallback
+			photoVisible = false
+		} else {
+			photoVisible = true
 		}
 	}
 	peer := publicPeer{
@@ -479,8 +588,8 @@ func (h *handler) publicUserPeer(ctx context.Context, requested string, u domain
 	if u.Bot {
 		peer.kind = publicPeerBot
 	}
-	if h.photos != nil {
-		photo, found, err := h.photos.CurrentProfilePhotoKind(ctx, domain.PeerTypeUser, u.ID, photoKind)
+	if h.photos != nil && photoVisible {
+		photo, found, err := h.photos.CurrentProfilePhotoKind(ctx, domain.PeerTypeUser, u.ID, domain.ProfilePhotoKindProfile)
 		if err != nil {
 			return publicPeer{}, false, fmt.Errorf("load public user photo: %w", err)
 		}
@@ -551,6 +660,62 @@ func (p publicPeer) buttonLabel() string {
 	default:
 		return "Send Message"
 	}
+}
+
+func (p publicPeer) webPageType() string {
+	switch p.kind {
+	case publicPeerBot:
+		return "telegram_bot"
+	case publicPeerChannel:
+		return "telegram_channel"
+	case publicPeerSupergroup:
+		return "telegram_megagroup"
+	default:
+		return "telegram_user"
+	}
+}
+
+func publicInviteChannel(channel domain.Channel) bool {
+	return channel.ID != 0 &&
+		!channel.Deleted &&
+		channel.ParticipantsCount >= 0 &&
+		(channel.Broadcast || channel.Megagroup) &&
+		strings.TrimSpace(channel.Title) != ""
+}
+
+func publicInviteDescription(appName string, channel domain.Channel) string {
+	kind := "group"
+	if channel.Broadcast && !channel.Megagroup {
+		kind = "channel"
+	}
+	base := "You are invited to join this " + kind + " on " + appName + "."
+	if about := strings.TrimSpace(channel.About); about != "" {
+		return base + "\n\n" + about
+	}
+	return base
+}
+
+func inviteWebPageType(channel domain.Channel, invite domain.ChannelInvite) string {
+	if channel.Broadcast && !channel.Megagroup {
+		if invite.RequestNeeded {
+			return "telegram_channel_request"
+		}
+		return "telegram_channel"
+	}
+	if invite.RequestNeeded {
+		return "telegram_megagroup_request"
+	}
+	return "telegram_megagroup"
+}
+
+func inviteButtonLabel(channel domain.Channel, invite domain.ChannelInvite) string {
+	if invite.RequestNeeded {
+		return "Request to Join"
+	}
+	if channel.Broadcast && !channel.Megagroup {
+		return "View Channel"
+	}
+	return "View Group"
 }
 
 func (p publicPeer) extra() string {
@@ -782,6 +947,22 @@ func validUsernamePath(username string) bool {
 	return true
 }
 
+func validInviteHashPath(hash string) bool {
+	if hash == "" || len(hash) > 256 {
+		return false
+	}
+	for _, r := range hash {
+		if (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '_' || r == '-' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func linkKind(set domain.StickerSet) string {
 	if set.Kind == domain.StickerSetKindEmoji || set.Emojis {
 		return "addemoji"
@@ -852,6 +1033,7 @@ type usernamePageData struct {
 	Verified     bool
 	Extra        string
 	Description  string
+	WebPageType  string
 	CanonicalURL string
 	HomeURL      string
 	PhotoURL     string
@@ -861,6 +1043,17 @@ type usernamePageData struct {
 	LegacyTgURL  template.URL
 	WebURL       template.URL
 	AppURLJS     template.JS
+}
+
+type invitePageData struct {
+	AppName     string
+	AppInitial  string
+	AppSchemeJS template.JS
+	Title       string
+	Description string
+	WebPageType string
+	ButtonLabel string
+	HasPhoto    bool
 }
 
 func (h *handler) serveUsernameNotFound(w http.ResponseWriter, username string) {
@@ -876,6 +1069,61 @@ func (h *handler) serveUsernameNotFound(w http.ResponseWriter, username string) 
 	}
 }
 
+var inviteLandingTemplate = template.Must(template.New("invite-landing").Parse(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e1621">
+  <title>{{.Title}} - {{.AppName}}</title>
+  <meta name="description" content="{{.Description}}">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta property="og:type" content="{{.WebPageType}}">
+  <meta property="og:site_name" content="{{.AppName}}">
+  <meta property="og:title" content="{{.Title}}">
+  <meta property="og:description" content="{{.Description}}">
+  {{if .HasPhoto}}<meta property="og:image" content="?preview=avatar">{{end}}
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="{{.Title}}">
+  <meta name="twitter:description" content="{{.Description}}">
+  {{if .HasPhoto}}<meta name="twitter:image" content="?preview=avatar">{{end}}
+  <style>
+    :root { color-scheme: dark; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 24px; background: #0e1621; color: #f5f8fb; }
+    main { width: min(100%, 420px); padding: 34px 30px 30px; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; background: #17212b; text-align: center; }
+    .brand { display: grid; place-items: center; width: 72px; height: 72px; margin: 0 auto 22px; border-radius: 50%; background: #168de2; color: #fff; font-size: 28px; font-weight: 750; }
+    h1 { margin: 0; font-size: 30px; line-height: 1.2; overflow-wrap: anywhere; }
+    .description { margin: 18px 0 26px; color: #c5d0da; line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; }
+    .button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 22px; border-radius: 8px; background: #168de2; color: #fff; font-weight: 720; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand" aria-label="{{.AppName}}">{{.AppInitial}}</div>
+    <h1>{{.Title}}</h1>
+    <p class="description">{{.Description}}</p>
+    <a class="button" id="open-app" href="#">{{.ButtonLabel}}</a>
+  </main>
+  <script>
+    (function () {
+      var marker = window.location.pathname.lastIndexOf('/+');
+      if (marker < 0) return;
+      var invite = window.location.pathname.slice(marker + 2);
+      var target = {{.AppSchemeJS}} + '://join?invite=' + encodeURIComponent(decodeURIComponent(invite));
+      document.getElementById('open-app').href = target;
+      window.setTimeout(function () { window.location.href = target; }, 250);
+    }());
+  </script>
+</body>
+</html>
+`))
+
+var inviteNotFoundTemplate = template.Must(template.New("invite-not-found").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive"><title>Invite unavailable - {{.AppName}}</title>
+</head><body><main><h1>Invite unavailable</h1><p>This invite is invalid or no longer active.</p></main></body></html>`))
+
 var usernameLandingTemplate = template.Must(template.New("username-landing").Parse(`<!doctype html>
 <html lang="en">
 <head>
@@ -886,7 +1134,7 @@ var usernameLandingTemplate = template.Must(template.New("username-landing").Par
   <meta name="description" content="{{.Description}}">
   <meta name="robots" content="index,follow,max-image-preview:large">
   <link rel="canonical" href="{{.CanonicalURL}}">
-  <meta property="og:type" content="profile">
+  <meta property="og:type" content="{{.WebPageType}}">
   <meta property="og:site_name" content="{{.AppName}}">
   <meta property="og:title" content="{{.Title}}">
   <meta property="og:description" content="{{.Description}}">

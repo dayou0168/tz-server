@@ -3,10 +3,15 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"telesrv/internal/domain"
 )
@@ -30,6 +35,9 @@ func newTestHandlerWithPublicPeers(
 	publicBaseURL string,
 ) http.Handler {
 	t.Helper()
+	if privacy == nil {
+		privacy = fakeAnonymousPrivacy{}
+	}
 	h, err := NewHandler(Config{
 		StickerSets:   resolver,
 		Users:         users,
@@ -294,7 +302,7 @@ func TestHandlerServesUserChannelAndSupergroupLandingPages(t *testing.T) {
 			path: "/aLiCe/",
 			wants: []string{
 				"Alice Example", "Public bio", "@Alice", "Send Message", "Verified",
-				"https://telesrv.net/Alice", "telesrv://resolve?domain=Alice",
+				"https://telesrv.net/Alice", "telesrv://resolve?domain=Alice", `content="telegram_user"`,
 			},
 		},
 		{
@@ -302,13 +310,13 @@ func TestHandlerServesUserChannelAndSupergroupLandingPages(t *testing.T) {
 			wants: []string{
 				"News Room", "Public channel description", "12 001 subscribers", "View Channel",
 				"https://telesrv.net/NewsRoom", "telesrv://resolve?domain=NewsRoom",
-				"/_public/avatar/NewsRoom/301",
+				"/_public/avatar/NewsRoom", `content="telegram_channel"`,
 			},
 		},
 		{
 			path: "/StudyGroup",
 			wants: []string{
-				"Study Group", "A public supergroup", "1 member", "View Group",
+				"Study Group", "A public supergroup", "1 member", "View Group", `content="telegram_megagroup"`,
 			},
 		},
 	} {
@@ -396,8 +404,13 @@ func TestHandlerHonorsAnonymousAboutAndPhotoPrivacy(t *testing.T) {
 	if strings.Contains(body, "private biography") || strings.Contains(body, "/10") {
 		t.Fatalf("private about or main photo leaked:\n%s", body)
 	}
-	if !strings.Contains(body, "/_public/avatar/Alice/11") {
-		t.Fatalf("fallback public photo missing:\n%s", body)
+	if strings.Contains(body, "/_public/avatar/Alice") {
+		t.Fatalf("privacy-hidden photo leaked through public avatar URL:\n%s", body)
+	}
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/_public/avatar/Alice", nil))
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("guessed privacy-hidden avatar status=%d, want 404", rr.Code)
 	}
 }
 
@@ -420,7 +433,7 @@ func TestHandlerServesBoundedCurrentAvatarWithETag(t *testing.T) {
 	}, nil, nil, photos, "https://telesrv.net")
 
 	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/_public/avatar/Alice/99", nil))
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/_public/avatar/Alice", nil))
 	if rr.Code != http.StatusOK || rr.Header().Get("Content-Type") != "image/jpeg" || rr.Body.String() != string(jpeg) {
 		t.Fatalf("avatar response status=%d type=%q body=%x", rr.Code, rr.Header().Get("Content-Type"), rr.Body.Bytes())
 	}
@@ -428,7 +441,7 @@ func TestHandlerServesBoundedCurrentAvatarWithETag(t *testing.T) {
 		t.Fatalf("avatar headers = %+v", rr.Header())
 	}
 	etag := rr.Header().Get("ETag")
-	req := httptest.NewRequest(http.MethodGet, "/_public/avatar/Alice/99", nil)
+	req := httptest.NewRequest(http.MethodGet, "/_public/avatar/Alice", nil)
 	req.Header.Set("If-None-Match", etag)
 	rr = httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
@@ -436,7 +449,7 @@ func TestHandlerServesBoundedCurrentAvatarWithETag(t *testing.T) {
 		t.Fatalf("conditional avatar status=%d body=%x", rr.Code, rr.Body.Bytes())
 	}
 
-	for _, path := range []string{"/_public/avatar/Alice/100", "/_public/avatar/Missing/99"} {
+	for _, path := range []string{"/_public/avatar/Missing", "/_public/avatar/bad-name"} {
 		rr = httptest.NewRecorder()
 		handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
 		if rr.Code != http.StatusNotFound {
@@ -475,6 +488,117 @@ func TestHandlerReturnsTrustedUsernameNotFoundPage(t *testing.T) {
 	}
 }
 
+func TestHandlerServesPrivateInviteRichPreviewAndControlledAvatar(t *testing.T) {
+	const hash = "test_invite_token"
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43, 0x00, 0xff, 0xd9}
+	invites := &fakeInvites{entries: map[string]fakeInviteEntry{
+		hash: {
+			channel: domain.Channel{
+				ID: 5101, Title: `Study <script>alert("x")</script>`, About: "Welcome to the study group",
+				Megagroup: true, ParticipantsCount: 8, PhotoID: 6101,
+			},
+			invite: domain.ChannelInvite{},
+		},
+	}}
+	photos := &fakePhotos{
+		byID: map[int64]domain.Photo{
+			6101: {ID: 6101, Sizes: []domain.PhotoSize{{Kind: domain.PhotoSizeKindDefault, Type: "c", W: 640, H: 640, Size: len(jpeg)}}},
+		},
+		files: map[string]domain.FileChunk{
+			"photo:6101:c": {Bytes: jpeg, MimeType: "image/jpeg", Total: int64(len(jpeg))},
+		},
+	}
+	handler, err := NewHandler(Config{
+		StickerSets: fakeResolver{}, PublicBaseURL: "https://tg.example.test", AppScheme: "tz", AppName: "TZ",
+		Invites: invites, Photos: photos,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/+"+hash, nil))
+	if rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("invite page status=%d cache=%q body=%s", rr.Code, rr.Header().Get("Cache-Control"), rr.Body.String())
+	}
+	body := rr.Body.String()
+	for _, want := range []string{`content="telegram_megagroup"`, `content="TZ"`, "Welcome to the study group", "View Group", `content="?preview=avatar"`, "&lt;script&gt;"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("invite page missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, hash) || strings.Contains(body, `<script>alert("x")</script>`) || strings.Contains(body, "6101") {
+		t.Fatalf("invite credential, raw HTML, or internal id leaked into body:\n%s", body)
+	}
+
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/+"+hash+"?preview=avatar", nil))
+	if rr.Code != http.StatusOK || rr.Header().Get("Content-Type") != "image/jpeg" || rr.Header().Get("Cache-Control") != "private, no-store" || rr.Body.String() != string(jpeg) {
+		t.Fatalf("invite avatar status=%d type=%q cache=%q body=%x", rr.Code, rr.Header().Get("Content-Type"), rr.Header().Get("Cache-Control"), rr.Body.Bytes())
+	}
+	photoCalls := photos.getPhotoCalls
+	delete(invites.entries, hash)
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/+"+hash+"?preview=avatar", nil))
+	if rr.Code != http.StatusNotFound || photos.getPhotoCalls != photoCalls || strings.Contains(rr.Body.String(), hash) {
+		t.Fatalf("revoked avatar status=%d photoCalls=%d/%d body=%q", rr.Code, photos.getPhotoCalls, photoCalls, rr.Body.String())
+	}
+}
+
+func TestHandlerInviteWithoutPhotoAndUnsafeMime(t *testing.T) {
+	const hash = "test_invite_token"
+	invites := &fakeInvites{entries: map[string]fakeInviteEntry{
+		hash: {channel: domain.Channel{ID: 5201, Title: "No Photo Group", Megagroup: true}},
+	}}
+	photos := &fakePhotos{}
+	handler, err := NewHandler(Config{StickerSets: fakeResolver{}, PublicBaseURL: "https://tg.example.test", AppScheme: "tz", AppName: "TZ", Invites: invites, Photos: photos})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/+"+hash, nil))
+	if rr.Code != http.StatusOK || strings.Contains(rr.Body.String(), "og:image") {
+		t.Fatalf("no-photo invite status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/+"+hash+"?preview=avatar", nil))
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("no-photo avatar status=%d, want 404", rr.Code)
+	}
+
+	invites.entries[hash] = fakeInviteEntry{channel: domain.Channel{ID: 5202, Title: "Unsafe Photo Group", Megagroup: true, PhotoID: 6202}}
+	unsafe := []byte("<html>not image")
+	photos.byID = map[int64]domain.Photo{6202: {ID: 6202, Sizes: []domain.PhotoSize{{Type: "c", W: 64, H: 64, Size: 18}}}}
+	photos.files = map[string]domain.FileChunk{"photo:6202:c": {Bytes: unsafe, MimeType: "text/html", Total: int64(len(unsafe))}}
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/+"+hash+"?preview=avatar", nil))
+	if rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), hash) {
+		t.Fatalf("unsafe avatar status=%d body=%q", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandlerNeverLogsInviteCredential(t *testing.T) {
+	const hash = "test_invite_token"
+	core, logs := observer.New(zapcore.DebugLevel)
+	handler, err := newHandler(Config{
+		StickerSets: fakeResolver{}, PublicBaseURL: "https://tg.example.test", AppScheme: "tz", AppName: "TZ",
+		Invites: errorInvites{},
+	}, zap.New(core))
+	if err != nil {
+		t.Fatalf("newHandler: %v", err)
+	}
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/+"+hash, nil))
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d, want 500", rr.Code)
+	}
+	for _, entry := range logs.All() {
+		if strings.Contains(entry.Message, hash) || strings.Contains(fmt.Sprint(entry.ContextMap()["error"]), hash) {
+			t.Fatalf("invite credential leaked into log entry: %+v", entry)
+		}
+	}
+}
+
 func TestPublicAvatarRejectsOversizedOrUnsafeBlob(t *testing.T) {
 	const userID int64 = 2001
 	photo := domain.Photo{
@@ -499,7 +623,7 @@ func TestPublicAvatarRejectsOversizedOrUnsafeBlob(t *testing.T) {
 				"alice": {ID: userID, Username: "Alice", FirstName: "Alice"},
 			}, nil, nil, photos, "https://telesrv.net")
 			rr := httptest.NewRecorder()
-			handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/_public/avatar/Alice/99", nil))
+			handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/_public/avatar/Alice", nil))
 			if rr.Code != http.StatusNotFound {
 				t.Fatalf("status = %d, want 404; body=%s", rr.Code, rr.Body.String())
 			}
@@ -599,6 +723,26 @@ func (f fakeChannels) ResolvePublicChannelUsername(_ context.Context, _ int64, u
 	return ch, ok, nil
 }
 
+type fakeInviteEntry struct {
+	channel domain.Channel
+	invite  domain.ChannelInvite
+}
+
+type fakeInvites struct {
+	entries map[string]fakeInviteEntry
+}
+
+type errorInvites struct{}
+
+func (errorInvites) ResolvePublicInvite(_ context.Context, hash string, _ int) (domain.Channel, domain.ChannelInvite, bool, error) {
+	return domain.Channel{}, domain.ChannelInvite{}, false, errors.New("lookup unavailable for " + hash)
+}
+
+func (f *fakeInvites) ResolvePublicInvite(_ context.Context, hash string, _ int) (domain.Channel, domain.ChannelInvite, bool, error) {
+	entry, ok := f.entries[hash]
+	return entry.channel, entry.invite, ok, nil
+}
+
 type fakeAnonymousPrivacy map[domain.PrivacyKey]bool
 
 func (f fakeAnonymousPrivacy) CanSeeAnonymous(_ context.Context, _ int64, key domain.PrivacyKey) (bool, error) {
@@ -616,9 +760,10 @@ type photoLookupKey struct {
 }
 
 type fakePhotos struct {
-	photos map[photoLookupKey]domain.Photo
-	byID   map[int64]domain.Photo
-	files  map[string]domain.FileChunk
+	photos        map[photoLookupKey]domain.Photo
+	byID          map[int64]domain.Photo
+	files         map[string]domain.FileChunk
+	getPhotoCalls int
 }
 
 func (f *fakePhotos) CurrentProfilePhotoKind(_ context.Context, ownerType domain.PeerType, ownerID int64, kind domain.ProfilePhotoKind) (domain.Photo, bool, error) {
@@ -627,6 +772,7 @@ func (f *fakePhotos) CurrentProfilePhotoKind(_ context.Context, ownerType domain
 }
 
 func (f *fakePhotos) GetPhoto(_ context.Context, id int64) (domain.Photo, bool, error) {
+	f.getPhotoCalls++
 	photo, ok := f.byID[id]
 	return photo, ok, nil
 }

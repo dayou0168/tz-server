@@ -167,6 +167,42 @@ func TestResolveWebPageTransientFailureNotCached(t *testing.T) {
 	}
 }
 
+func TestFirstPartyWebPagesBypassSharedAndDurableCaches(t *testing.T) {
+	var hits int32
+	title := atomic.Value{}
+	title.Store("First")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<html><head><meta property="og:title" content="`+title.Load().(string)+`"></head></html>`)
+	}))
+	defer srv.Close()
+
+	svc := newWebpageTestService(t, true)
+	WithFirstPartyWebPageBaseURL(srv.URL)(svc)
+	ctx := context.Background()
+	pageURL := srv.URL + "/Alice"
+	first, err := svc.ResolveWebPage(ctx, pageURL)
+	if err != nil || first.Title != "First" {
+		t.Fatalf("first resolve = %+v err=%v", first, err)
+	}
+	if _, found := svc.LookupWebPage(ctx, pageURL); found {
+		t.Fatal("first-party page must not be returned from shared lookup cache")
+	}
+	title.Store("Second")
+	second, err := svc.ResolveWebPage(ctx, pageURL)
+	if err != nil || second.Title != "Second" {
+		t.Fatalf("second resolve = %+v err=%v", second, err)
+	}
+	if got := atomic.LoadInt32(&hits); got != 2 {
+		t.Fatalf("first-party page fetched %d times, want 2 fresh resolutions", got)
+	}
+	normalized, _ := domain.NormalizeWebPageURL(pageURL)
+	if _, _, found, err := svc.media.GetWebPageByURLHash(ctx, domain.WebPageURLHash(normalized)); err != nil || found {
+		t.Fatalf("first-party page durable cache found=%v err=%v, want absent", found, err)
+	}
+}
+
 func TestResolveWebPageNoMetadataIsEmpty(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")

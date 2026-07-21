@@ -273,6 +273,31 @@ func (s *ChannelStore) CheckInvite(_ context.Context, userID int64, hash string,
 	}, nil
 }
 
+// ResolvePublicInvite mirrors the PostgreSQL viewer-independent public preview
+// lookup for tests and local development.
+func (s *ChannelStore) ResolvePublicInvite(_ context.Context, hash string, date int) (domain.Channel, domain.ChannelInvite, bool, error) {
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		return domain.Channel{}, domain.ChannelInvite{}, false, nil
+	}
+	if date == 0 {
+		date = int(time.Now().Unix())
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	invite, ok := s.invites[hash]
+	if !ok || invite.Revoked ||
+		(invite.ExpireDate > 0 && invite.ExpireDate <= date) ||
+		(invite.UsageLimit > 0 && invite.UsageCount >= invite.UsageLimit) {
+		return domain.Channel{}, domain.ChannelInvite{}, false, nil
+	}
+	channel, ok := s.channels[invite.ChannelID]
+	if !ok || channel.Deleted {
+		return domain.Channel{}, domain.ChannelInvite{}, false, nil
+	}
+	return cloneChannel(channel), invite, true, nil
+}
+
 func (s *ChannelStore) ImportInvite(_ context.Context, req domain.ImportChannelInviteRequest) (domain.CreateChannelResult, error) {
 	if req.UserID == 0 || strings.TrimSpace(req.Hash) == "" {
 		return domain.CreateChannelResult{}, domain.ErrInviteHashEmpty

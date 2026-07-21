@@ -791,6 +791,10 @@ type AIComposeService interface {
 	Compose(ctx context.Context, req domain.AIComposeRequest) (domain.AIComposeResult, error)
 }
 
+type FirstPartyLinkPreviewService interface {
+	Resolve(ctx context.Context, viewerUserID int64, rawURL string) (domain.MessageWebPage, bool, error)
+}
+
 // Deps 按业务域注入服务接口。各域的 handler 注册见对应文件（auth.go / users.go / updates.go）。
 type Deps struct {
 	Auth AuthService
@@ -815,6 +819,7 @@ type Deps struct {
 	Stories              StoriesService
 	Channels             ChannelsService
 	Files                FilesService
+	LinkPreviews         FirstPartyLinkPreviewService
 	Bots                 BotsService
 	Polls                PollsService
 	Phone                PhoneService

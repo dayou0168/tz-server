@@ -36,6 +36,7 @@ import (
 	groupcallsapp "telesrv/internal/app/groupcalls"
 	"telesrv/internal/app/help"
 	"telesrv/internal/app/langpack"
+	linkpreviewapp "telesrv/internal/app/linkpreview"
 	"telesrv/internal/app/livestream"
 	"telesrv/internal/app/maintenance"
 	messageapp "telesrv/internal/app/messages"
@@ -409,6 +410,7 @@ func run(logger *zap.Logger) error {
 		filesapp.WithMapboxMapTiles(cfg.MapboxToken, cfg.MapTileCacheDir),
 		externalMediaOption(cfg),
 		webPagePreviewOption(cfg),
+		filesapp.WithFirstPartyWebPageBaseURL(cfg.PublicBaseURL),
 	)
 	if cfg.MapboxToken != "" {
 		logger.Info("地图缩略图代理已启用", zap.String("provider", "mapbox"), zap.String("cache_dir", cfg.MapTileCacheDir))
@@ -692,6 +694,18 @@ func run(logger *zap.Logger) error {
 		channelapp.WithReadModelVersions(readModelVersionStore),
 		channelapp.WithSendPermissionChecker(adminService),
 	)
+	firstPartyLinkPreviews, err := linkpreviewapp.New(linkpreviewapp.Config{
+		PublicBaseURL: cfg.PublicBaseURL,
+		AppName:       cfg.PublicAppName,
+		Users:         userStore,
+		Channels:      channelStore,
+		Privacy:       privacyService,
+		Blocks:        contactStore,
+		Photos:        filesService,
+	})
+	if err != nil {
+		return fmt.Errorf("init first-party link previews: %w", err)
+	}
 	chatlistsService := chatlistsapp.NewService(
 		chatlistStore,
 		dialogStore,
@@ -781,6 +795,7 @@ func run(logger *zap.Logger) error {
 		Translation:          translationService,
 		Channels:             channelsService,
 		Files:                filesService,
+		LinkPreviews:         firstPartyLinkPreviews,
 		Bots:                 botsService,
 		Polls:                pollsapp.NewService(pollStore),
 		Stories:              storiesapp.NewService(storyStore, storiesapp.WithChannelStoryAccess(channelsService)),
@@ -876,6 +891,7 @@ func run(logger *zap.Logger) error {
 		StickerSets:   filesService,
 		Users:         userStore,
 		Channels:      channelStore,
+		Invites:       channelStore,
 		Privacy:       privacyService,
 		Photos:        filesService,
 	}, logger.Named("public-web")); err != nil {
