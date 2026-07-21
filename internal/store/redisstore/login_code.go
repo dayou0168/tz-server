@@ -144,7 +144,7 @@ if record.SignUpVerified == true then
 end
 local channel = record.Channel or ''
 if (record.Purpose or '') ~= '' or (record.Phone or '') ~= ARGV[2]
-	or (channel ~= ARGV[3] and channel ~= ARGV[4] and channel ~= ARGV[5] and channel ~= ARGV[6]) then
+	or (channel ~= ARGV[3] and channel ~= ARGV[4] and channel ~= ARGV[5] and channel ~= ARGV[6] and channel ~= ARGV[7]) then
   return ''
 end
 redis.call('DEL', KEYS[1])
@@ -295,6 +295,7 @@ func (s *CodeStore) TakeLoginCode(ctx context.Context, hash, phone string) (stor
 		store.PhoneCodeChannelSMS,
 		store.PhoneCodeChannelEmailLogin,
 		store.PhoneCodeChannelEmailSetupRequired,
+		store.PhoneCodeChannelLoginPassword,
 	)
 }
 

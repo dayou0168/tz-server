@@ -179,6 +179,17 @@ func TestRedisCodeStoreAtomicLoginStateMachine(t *testing.T) {
 			t.Fatalf("issued-existing take=%+v found=%v err=%v", taken, found, err)
 		}
 
+		loginPassword := newRecord()
+		loginPassword.Channel = store.PhoneCodeChannelLoginPassword
+		loginPassword.Code = ""
+		passwordHash := hash("login-password")
+		if err := codes.Set(ctx, passwordHash, loginPassword, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if taken, found, err := codes.TakeLoginCode(ctx, passwordHash, phone); err != nil || !found || taken.Channel != store.PhoneCodeChannelLoginPassword {
+			t.Fatalf("login-password take=%+v found=%v err=%v", taken, found, err)
+		}
+
 		setupRequired := newRecord()
 		setupRequired.Channel = store.PhoneCodeChannelEmailSetupRequired
 		setupRequired.Code = ""
