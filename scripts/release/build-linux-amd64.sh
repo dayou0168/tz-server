@@ -8,7 +8,8 @@ PACKAGE_NAME="tz-server-${VERSION}-linux-amd64"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "${REPO_ROOT}" log -1 --format=%ct)}"
 COMMIT="${GITHUB_SHA:-$(git -C "${REPO_ROOT}" rev-parse HEAD)}"
 BRANCH="${GITHUB_REF_NAME:-$(git -C "${REPO_ROOT}" branch --show-current)}"
-if git -C "${REPO_ROOT}" diff --quiet --ignore-submodules HEAD -- && \
+# Admin dist is rebuilt below and may only differ by checkout line endings.
+if git -C "${REPO_ROOT}" diff --quiet --ignore-submodules HEAD -- . ':(exclude)cmd/telesrv-admin/web/dist/**' && \
    [[ -z "$(git -C "${REPO_ROOT}" ls-files --others --exclude-standard)" ]]; then
   DEFAULT_TREE_STATE=clean
 else
