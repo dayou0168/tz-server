@@ -1,0 +1,44 @@
+# TZ/gramsrv 服务端更新日志
+
+本文件记录 TZ 私有分发的服务端变化。上游通用能力仍以源码和 README 为准。
+
+## 1.0.2 - 待发布
+
+发布 tag、Release URL、资产文件名和 SHA256 必须由发布工程模块在产物生成并验证后回填。当前不得把任何候选哈希写成最终值。
+
+### 相对 1.0.1 的新增与修复
+
+- 修复 Redis 密码登录 challenge 的消费顺序，避免失败验证过早使一次性 challenge 失效。
+- 新增私聊、账号维度私聊和群/频道记录的 XLSX 导出；工作簿使用可读表头并保留结构化发送方信息。
+- Admin 记录页与导出补充发送方昵称和 `username`，减少同名账号误判。
+- 新增 TZ 站内邀请链接与 username 的富预览，并在头像返回路径应用隐私规则和受控 404。
+- 数据库 schema 增至 `0096`，允许 `admin_exports.format` 使用 `xlsx` 并扩展导出 worker 索引。
+
+### 1.0.2 集成能力
+
+- 内部账号由 Admin 预创建，可设置初始密码并执行密码重置。
+- 生产默认 `TELESRV_REGISTRATION_MODE=precreated_only`，客户端自由注册被禁止。
+- 支持在线实时 fan-out、durable updates、离线 `updates.getDifference` 恢复。
+- 支持 Reaction、贴纸 catalog 和真实 seed 导入；不随仓库伪造或补齐外部素材。
+- Admin 支持私聊和群/频道记录查看、批量软删除、历史软删除与不可逆物理清除。
+- Core 内嵌 TURN/STUN 与 SFU building blocks；群语音媒体 E2E 尚未作为 1.0.2 发布验收事实确认。
+
+### 数据库
+
+- `0094`：内部账号登录密码状态。
+- `0095`：账号维度私聊记录与分块导出。
+- `0096`：XLSX 导出格式和 worker 索引。
+- `0096 down` 在存在 `format='xlsx'` 的导出记录时会主动报错并拒绝降级。
+
+### 升级提示
+
+- 升级前同时备份 PostgreSQL、Redis 持久卷、媒体/seed 数据、RSA key 和环境文件。
+- 新 Core 首次启动会自动执行 migration；日志必须出现 `schema_version=96` 且 `schema_dirty=false`。
+- 优先做二进制/符号链接回滚，不要把数据库 down 当作常规回滚步骤。
+- 详细流程见 [docs/upgrade-rollback.zh-CN.md](docs/upgrade-rollback.zh-CN.md)。
+
+## 1.0.1 - 2026-07-21 基线
+
+- 建立 TZ/gramsrv 服务端源码快照与匹配客户端发布边界。
+- 集成内部账号、实时消息、Admin 记录管理、Reaction/贴纸 seed 和公开链接基础能力。
+- 测试服务器最后一次 1.0.1 验收已达到 schema 96；部署事实与源码版本标签必须分开理解，见 [docs/PROJECT_STATE.md](docs/PROJECT_STATE.md)。

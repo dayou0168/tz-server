@@ -20,12 +20,26 @@ to study, run, and improve.
 `gramsrv` is independent and unofficial. It is not affiliated with, endorsed by,
 or sponsored by Telegram or the official Telegram team.
 
-## Tianze 1.0.1 distribution
+## Tianze 1.0.2 distribution
 
-This server source is the backend half of the private Tianze 1.0.1 release.
+This server source is the backend half of the private Tianze 1.0.2 release.
 The matching Windows desktop source and release workflow live in
 [`dayou0168/tz-desktop`](https://github.com/dayou0168/tz-desktop). Both
-repositories use the same `1.0.1` version and must be released together.
+repositories use the same `1.0.2` version and must be released together.
+
+The authoritative operator documentation is maintained in Chinese:
+
+- [Chinese overview and quick start](README.zh-CN.md)
+- [1.0.2 changelog](CHANGELOG.md)
+- [Fresh Linux installation](docs/installation.zh-CN.md)
+- [Upgrade and rollback](docs/upgrade-rollback.zh-CN.md)
+- [GitHub Actions and Release assets](docs/release.zh-CN.md)
+- [Administration guide](docs/admin-guide.zh-CN.md)
+- [Takeover guide](docs/TAKEOVER.md) and [current project state](docs/PROJECT_STATE.md)
+
+As of 2026-07-22, GitHub has no published `tz-server` Release or Actions
+workflow. Do not infer an artifact name or SHA256 from this README; use the
+Release page after the release engineering module fills in the verified facts.
 
 ## Project Keywords
 
