@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.TZ_RELEASE_RUNNER || 'ubuntu-24.04' }}
     services:
       postgres:
         image: postgres:17-alpine
@@ -20,7 +20,7 @@ jobs:
           POSTGRES_USER: gramsrv
           POSTGRES_PASSWORD: release_test_only
         ports:
-          - 5432:5432
+          - 127.0.0.1:55432:5432
         options: >-
           --health-cmd "pg_isready -U gramsrv -d gramsrv_release"
           --health-interval 5s
@@ -56,7 +56,7 @@ jobs:
       - name: Test core and Admin
         shell: bash
         env:
-          TELESRV_RELEASE_TEST_POSTGRES_DSN: postgres://gramsrv:release_test_only@127.0.0.1:5432/gramsrv_release?sslmode=disable
+          TELESRV_RELEASE_TEST_POSTGRES_DSN: postgres://gramsrv:release_test_only@127.0.0.1:55432/gramsrv_release?sslmode=disable
         run: |
           set -euo pipefail
           go test ./cmd/telesrv ./cmd/telesrv-admin ./internal/config ./internal/store/postgres ./internal/app/files
