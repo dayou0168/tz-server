@@ -14,9 +14,9 @@
 | 协议基线 | canonical Layer 228，exact Layer 225-228 compatibility profiles |
 | 数据库 schema | 最新 migration `0096` |
 | 匹配客户端 | `dayou0168/tz-desktop` 1.0.2；服务端与客户端应成对发布 |
-| 发布状态 | 1.0.2 发布候选；最终状态和 SHA256 以 [`v1.0.2` Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.2)、[发布说明](docs/release.zh-CN.md)和 [PROJECT_STATE](docs/PROJECT_STATE.md)为准 |
+| 发布状态 | `v1.0.2` 已发布；commit、Actions run 和 SHA256 见 [`v1.0.2` Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.2)、[发布说明](docs/release.zh-CN.md)和 [PROJECT_STATE](docs/PROJECT_STATE.md) |
 
-本仓库包含服务端源码和已构建的 Admin Web 静态资源，不包含生产凭据、私钥、完整邀请 hash，也不内置生产用 Reaction/贴纸素材包。
+本仓库包含服务端源码、已构建的 Admin Web 静态资源，以及 Git 跟踪的 1.0.2 锁定官方 seed 原包；Release 同时提供独立 seed 资产。仓库不包含生产凭据、私钥、完整邀请 hash 或 Telegram session。
 
 ## 组件
 
@@ -38,7 +38,7 @@
 | 内部账号与密码登录 | Admin 可预创建内部账号、设置初始密码、重置密码；生产默认 `precreated_only`，禁止客户端自由注册 |
 | 密码挑战修复 | 修复 Redis 密码登录 challenge 被错误消费导致的重试失败 |
 | 实时消息 | 在线 fan-out、durable updates、离线 `updates.getDifference` 恢复和多 session 投递 |
-| Reaction 与贴纸 | Reaction/sticker catalog、recent/top/default reactions 和可选真实 seed 导入；仓库不伪造缺失素材 |
+| Reaction 与贴纸 | Reaction/sticker catalog、recent/top/default reactions，以及锁定官方 seed 导入；新服务器不需要 Telegram session 或重新抓取素材 |
 | Admin 记录管理 | 私聊与群/频道记录查看、按消息批量软删除、整段历史软删除，以及带二次确认的物理清除 |
 | XLSX 导出 | 私聊、账号维度私聊和群/频道记录导出为可读 XLSX；migration `0096` 扩展导出格式 |
 | 发送方信息 | Admin 列表与 XLSX 展示发送方昵称和 `username`，便于同名账号辨识 |
@@ -132,7 +132,7 @@ Core 与 Admin 必须读取同一份 `TELESRV_ADMIN_API_TOKEN`。详细部署步
 - [GitHub Actions 与 Release 资产](docs/release.zh-CN.md)：当前发布状态、SHA256 验证和源码构建。
 - [管理后台操作说明](docs/admin-guide.zh-CN.md)：账号、密码、记录、删除、物理清除和 XLSX。
 - [接管手册](docs/TAKEOVER.md)：新电脑和新服务器的最短接管路径。
-- [当前项目状态](docs/PROJECT_STATE.md)：GitHub `main`、测试服务器、待发布回填项和未验证范围。
+- [当前项目状态](docs/PROJECT_STATE.md)：GitHub `main`、Release、测试服务器和未验证范围。
 - [Admin API v1](docs/tz-admin-api-v1.md)：冻结的写操作契约。
 - [完整配置参数](docs/configuration.zh-CN.md)：所有环境变量及默认值。
 

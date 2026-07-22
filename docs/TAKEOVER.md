@@ -4,7 +4,7 @@
 
 ## 1. 阅读顺序
 
-1. [PROJECT_STATE.md](PROJECT_STATE.md)：当前 GitHub `main`、测试服务器和待回填事实。
+1. [PROJECT_STATE.md](PROJECT_STATE.md)：当前 GitHub `main`、Release、测试服务器和剩余风险。
 2. [README.zh-CN.md](../README.zh-CN.md)：组件、功能、端口、结构和快速开始。
 3. [CHANGELOG.md](../CHANGELOG.md)：1.0.2 范围与 migration 风险。
 4. [installation.zh-CN.md](installation.zh-CN.md)：新服务器安装。
@@ -74,7 +74,7 @@ gh workflow list -R dayou0168/tz-server --all
 gh release list -R dayou0168/tz-server --limit 20
 ```
 
-1.0.2 候选已包含 `release-linux-amd64.yml`；Release 发布前仍为空。先核对运行 commit、tag、三个固定资产和 `SHA256SUMS.txt`，再更新 [release.zh-CN.md](release.zh-CN.md) 与 [PROJECT_STATE.md](PROJECT_STATE.md)。
+1.0.2 已由 `release-linux-amd64.yml` 发布。接管时仍需实时核对 commit、annotated tag、成功 Actions run、三个固定资产和 `SHA256SUMS.txt`，不要只依赖本文快照。
 
 发布和部署是两个状态：GitHub Release 已存在，不代表测试服务器或生产已经切换；服务器已部署候选包，也不代表 GitHub 已正式发布。
 
@@ -107,7 +107,7 @@ GitHub 文档和接管报告不得包含：
 
 ```text
 GitHub main: <commit>
-Release: <tag/未发布>
+Release: <已核验的 tag + URL + commit，或明确写未发布>
 部署版本: <version+commit/未部署>
 schema: <version, dirty>
 服务: <core/admin/deps/nginx>

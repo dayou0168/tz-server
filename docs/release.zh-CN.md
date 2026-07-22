@@ -5,27 +5,27 @@
 截至 2026-07-22 的 1.0.2 集成事实：
 
 - 仓库为私有仓库，默认分支是 `main`。
-- 1.0.2 发布候选从 `440fe4d1562922e7fdcbe34c3eea47a87d106d1f` 集成发布工程和中文文档。
+- 1.0.2 从 commit `a4072ec72e467307c0ae6e175df2b7f251fc6096` 构建并发布。
 - `.github/workflows/release-linux-amd64.yml` 支持在 `main` 上手动验证，并在推送 `v1.0.2` tag 时创建 Release。
-- GitHub Releases 当前为空，没有可声明为正式 1.0.2 的资产。
+- annotated tag `v1.0.2`、tag Actions run 和 GitHub Release 均已完成并验证。
 
-资产名和标准 URL 已冻结，但这不代表资产已经发布。Actions run、发布 commit、发布时间和最终 SHA256 由发布工程在验证后回填到本文件和 [PROJECT_STATE.md](PROJECT_STATE.md)。
+正式资产已从 GitHub Release 重新下载，并在 Linux 上通过 SHA256、解包结构、包内 manifest、ELF `--version` 和 secret scan。
 
 ## 1.0.2 发布回填表
 
 | 字段 | 当前值 |
 |---|---|
-| Release URL | <https://github.com/dayou0168/tz-server/releases/tag/v1.0.2>（发布前返回 404 属正常） |
-| Release tag | `v1.0.2`（尚未创建） |
-| Release commit | 待发布工程回填 |
-| GitHub Actions run | 待发布工程回填 |
-| Linux amd64 资产 | `tz-server-1.0.2-linux-amd64.tar.gz` |
-| 官方 seed 资产 | `gramsrv-official-seed-1.0.2.tar.gz` |
-| SHA256 文件 | `SHA256SUMS.txt` |
-| 发布时间 | 待发布工程回填 |
-| 测试服务器部署版本 | 待部署工程回填 |
+| Release URL | <https://github.com/dayou0168/tz-server/releases/tag/v1.0.2> |
+| Release tag | annotated `v1.0.2` |
+| Release commit | `a4072ec72e467307c0ae6e175df2b7f251fc6096` |
+| GitHub Actions run | <https://github.com/dayou0168/tz-server/actions/runs/29913581409>，attempt 2 成功 |
+| Linux amd64 资产 | `tz-server-1.0.2-linux-amd64.tar.gz`，85,345,933 bytes，SHA256 `7dd575acf51d5ab9f7827113c9a14565d0a58f7803e3ae07e7bbba4632b52a9d` |
+| 官方 seed 资产 | `gramsrv-official-seed-1.0.2.tar.gz`，25,472,562 bytes，SHA256 `d26e8cd555619a2f6ef90c660a8d10784bc629115be2c7df029548c56eb68951` |
+| SHA256 文件 | `SHA256SUMS.txt`，202 bytes，SHA256 `7d5107a2ebf27065818188a5ea8e47570da187f77ab37fa3e2ea33afc098e567` |
+| 发布时间 | `2026-07-22T11:06:35Z` |
+| 测试服务器部署版本 | `1.0.2` / `a4072ec72e467307c0ae6e175df2b7f251fc6096` |
 
-历史 1.0.1 包名或哈希不得复制为 1.0.2 值。候选文件只有在同一 Release 页面发布、哈希校验通过并完成内容审计后，才可写入最终表格。
+历史 1.0.1 包名、哈希和本地候选哈希不得替代以上正式 Release 值。
 
 ## Actions 应承担的发布职责
 
@@ -116,9 +116,9 @@ tar -xzf tz-server-1.0.2-linux-amd64.tar.gz -C tz-server-1.0.2-verify
 - 对本地产物生成独立 SHA256；
 - 部署记录写明源码 commit、构建主机、Go/Node 版本和 UTC 时间。
 
-## 发布完成后的文档更新
+## 发布事实维护
 
-发布工程模块输出后，只更新已验证事实：
+后续维护只更新已经重新验证的事实：
 
 - 本文回填表；
 - [PROJECT_STATE.md](PROJECT_STATE.md) 的 GitHub 与部署状态；

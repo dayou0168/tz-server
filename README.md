@@ -38,9 +38,9 @@ The authoritative operator documentation is maintained in Chinese:
 - [Takeover guide](docs/TAKEOVER.md) and [current project state](docs/PROJECT_STATE.md)
 
 The 1.0.2 release workflow produces `tz-server-1.0.2-linux-amd64.tar.gz`,
-`gramsrv-official-seed-1.0.2.tar.gz`, and `SHA256SUMS.txt`. Until the release is
-published, treat these names as the release contract rather than proof that an
-asset exists. Final downloads and checksums belong on the
+`gramsrv-official-seed-1.0.2.tar.gz`, and `SHA256SUMS.txt`. The official
+`v1.0.2` release was published from commit
+`a4072ec72e467307c0ae6e175df2b7f251fc6096`; final downloads and checksums are on the
 [`v1.0.2` Release page](https://github.com/dayou0168/tz-server/releases/tag/v1.0.2).
 
 ## Project Keywords

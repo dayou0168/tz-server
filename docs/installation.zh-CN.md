@@ -96,7 +96,7 @@ scp tz-server-1.0.2-linux-amd64.tar.gz \
   gramsrv-official-seed-1.0.2.tar.gz SHA256SUMS.txt root@<server>:/root/tz-server-1.0.2/
 ```
 
-Release 尚未发布时上述 URL 会返回 404；不要把本地或 Actions 候选包冒充正式资产。可以按本文第 11 节从已确认 commit 自行构建。
+`v1.0.2` 已正式发布。下载后必须以同一 Release 的 `SHA256SUMS.txt` 校验，不要用本地或 Actions 候选包替代正式资产；需要自行构建时见本文第 11 节。
 
 将校验后的内容解压到新的不可变目录，确认至少包含 `bin/gramsrv`、`bin/gramsrv-admin`、`data/langpack` 和许可证/文档，再建立符号链接：
 
