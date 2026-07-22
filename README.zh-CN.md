@@ -14,7 +14,7 @@
 | 协议基线 | canonical Layer 228，exact Layer 225-228 compatibility profiles |
 | 数据库 schema | 最新 migration `0096` |
 | 匹配客户端 | `dayou0168/tz-desktop` 1.0.2；服务端与客户端应成对发布 |
-| 发布状态 | 以 [GitHub Release 说明](docs/release.zh-CN.md)和 [PROJECT_STATE](docs/PROJECT_STATE.md)为准；不要从文档猜测 SHA256 |
+| 发布状态 | 1.0.2 发布候选；最终状态和 SHA256 以 [`v1.0.2` Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.2)、[发布说明](docs/release.zh-CN.md)和 [PROJECT_STATE](docs/PROJECT_STATE.md)为准 |
 
 本仓库包含服务端源码和已构建的 Admin Web 静态资源，不包含生产凭据、私钥、完整邀请 hash，也不内置生产用 Reaction/贴纸素材包。
 
@@ -142,7 +142,7 @@ Core 与 Admin 必须读取同一份 `TELESRV_ADMIN_API_TOKEN`。详细部署步
 - 不把 `2399`、`2401`、`2600`、`5432`、`6399` 直接暴露到公网。
 - 管理删除先 preview，再 execute；物理清除不可逆，执行前必须完成数据库备份。
 - 生产保持 `TELESRV_REGISTRATION_MODE=precreated_only`，不要启用开放注册。
-- 发布资产只信任 GitHub Release 页面和对应 `.sha256`，不要从聊天记录复制未知哈希。
+- 发布资产只信任 GitHub Release 页面中的 `SHA256SUMS.txt`，不要从聊天记录复制未知哈希。
 
 ## License
 

@@ -47,6 +47,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -buildvcs
 popd >/dev/null
 
 cp "${REPO_ROOT}/VERSION" "${REPO_ROOT}/LICENSE" "${STAGE}/"
+cp "${REPO_ROOT}/README.md" "${REPO_ROOT}/README.zh-CN.md" "${REPO_ROOT}/CHANGELOG.md" "${STAGE}/"
+cp -a "${REPO_ROOT}/docs" "${STAGE}/docs"
 cp "${REPO_ROOT}/deploy/release/env.example" "${STAGE}/config/gramsrv.env.example"
 cp "${REPO_ROOT}/deploy/release/deps.env.example" "${STAGE}/config/deps.env.example"
 cp "${REPO_ROOT}/deploy/release/docker-compose.yml" "${STAGE}/deploy/docker-compose.yml"

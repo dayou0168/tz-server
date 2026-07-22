@@ -74,7 +74,7 @@ gh workflow list -R dayou0168/tz-server --all
 gh release list -R dayou0168/tz-server --limit 20
 ```
 
-当前没有 workflow 和 Release；若输出发生变化，先核对运行 commit、tag、资产和 SHA256，再更新 [release.zh-CN.md](release.zh-CN.md) 与 [PROJECT_STATE.md](PROJECT_STATE.md)。
+1.0.2 候选已包含 `release-linux-amd64.yml`；Release 发布前仍为空。先核对运行 commit、tag、三个固定资产和 `SHA256SUMS.txt`，再更新 [release.zh-CN.md](release.zh-CN.md) 与 [PROJECT_STATE.md](PROJECT_STATE.md)。
 
 发布和部署是两个状态：GitHub Release 已存在，不代表测试服务器或生产已经切换；服务器已部署候选包，也不代表 GitHub 已正式发布。
 

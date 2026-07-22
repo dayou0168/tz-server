@@ -84,22 +84,28 @@ sudo docker compose --env-file /etc/gramsrv/deps.env -f /opt/gramsrv/deps.compos
 
 ## 4. 获取并校验 1.0.2
 
-优先使用 GitHub Release 中经过发布工程验证的 Linux 资产和同名 `.sha256`。当前发布事实见 [release.zh-CN.md](release.zh-CN.md)，校验方式为：
+优先使用 GitHub Release 中经过发布工程验证的 Linux 资产、官方 seed 和统一校验文件。当前发布事实见 [release.zh-CN.md](release.zh-CN.md)：
 
 ```bash
-sha256sum -c <release-asset>.sha256
+RELEASE_BASE=https://github.com/dayou0168/tz-server/releases/download/v1.0.2
+curl -fLO "$RELEASE_BASE/tz-server-1.0.2-linux-amd64.tar.gz"
+curl -fLO "$RELEASE_BASE/gramsrv-official-seed-1.0.2.tar.gz"
+curl -fLO "$RELEASE_BASE/SHA256SUMS.txt"
+sha256sum -c SHA256SUMS.txt
+scp tz-server-1.0.2-linux-amd64.tar.gz \
+  gramsrv-official-seed-1.0.2.tar.gz SHA256SUMS.txt root@<server>:/root/tz-server-1.0.2/
 ```
 
-在发布模块尚未给出资产名与哈希前，不要猜测，也不要把候选包当成正式 1.0.2。可以按本文第 11 节从已确认 commit 自行构建。
+Release 尚未发布时上述 URL 会返回 404；不要把本地或 Actions 候选包冒充正式资产。可以按本文第 11 节从已确认 commit 自行构建。
 
 将校验后的内容解压到新的不可变目录，确认至少包含 `bin/gramsrv`、`bin/gramsrv-admin`、`data/langpack` 和许可证/文档，再建立符号链接：
 
 ```bash
-sudo mkdir /opt/gramsrv/releases/<release-id>
-sudo tar -xzf <release-asset> -C /opt/gramsrv/releases/<release-id>
-sudo ln -sfn /opt/gramsrv/releases/<release-id> /opt/gramsrv/current.new
+sudo tar -xzf tz-server-1.0.2-linux-amd64.tar.gz -C /opt/gramsrv/releases
+sudo test -x /opt/gramsrv/releases/tz-server-1.0.2-linux-amd64/bin/telesrv
+sudo ln -sfn /opt/gramsrv/releases/tz-server-1.0.2-linux-amd64 /opt/gramsrv/current.new
 sudo mv -Tf /opt/gramsrv/current.new /opt/gramsrv/current
-sudo chown -R root:root /opt/gramsrv/releases/<release-id>
+sudo chown -R root:root /opt/gramsrv/releases/tz-server-1.0.2-linux-amd64
 ```
 
 ## 5. 配置 Core 与 Admin
@@ -146,12 +152,17 @@ TELESRV_SFU_ADVERTISE_IP=<客户端可达地址>
 
 ## 6. 导入 seed
 
-仓库自带语言包，Core 启动时会从 `TELESRV_LANGPACK_SEED_DIR` 幂等导入。Reaction/贴纸素材是可选外部输入，不在仓库中伪造：
+仓库自带语言包，Core 启动时会从 `TELESRV_LANGPACK_SEED_DIR` 幂等导入。1.0.2 Release 同时提供已锁定的 `gramsrv-official-seed-1.0.2.tar.gz`；新服务器直接使用该资产，不需要 Telegram session，也不需要重新抓取 Reaction/贴纸：
 
-1. 将经过来源确认和 manifest 校验的 seed 包放入 `/var/lib/gramsrv/sticker-seed`。
-2. 保留 seed 包自身 manifest 和 SHA256 记录，但不要把生产 token 或邀请 hash 混入目录。
-3. 保持 `TELESRV_STICKER_SEED_DIR` 指向该目录。
-4. 重启 Core，并从日志确认导入完成；目录不存在时服务会跳过，不应把空面板误判成代码故障。
+```bash
+tar -xzf tz-server-1.0.2-linux-amd64.tar.gz
+sudo tz-server-1.0.2-linux-amd64/deploy/scripts/install.sh \
+  --server-name chat.example.com \
+  --advertise-ip 203.0.113.10 \
+  --seed-archive "$PWD/gramsrv-official-seed-1.0.2.tar.gz"
+```
+
+安装脚本会校验并解包 seed，保持 `TELESRV_STICKER_SEED_DIR` 指向正式目录。启动后应验收 `reactions=74`、`sets=9`、`documents=907`、`blobs=1814`；不要把生产 token、邀请 hash 或客户端 session 混入 seed 目录。
 
 ## 7. systemd
 

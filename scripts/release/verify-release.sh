@@ -18,7 +18,7 @@ fi
 tar -xzf "${ARCHIVE}" -C "${WORK_DIR}"
 root="${WORK_DIR}/${PACKAGE_NAME}"
 for path in \
-  bin/telesrv bin/telesrv-admin VERSION BUILD-METADATA MANIFEST.sha256 \
+  bin/telesrv bin/telesrv-admin VERSION LICENSE README.md README.zh-CN.md CHANGELOG.md docs/release.zh-CN.md BUILD-METADATA MANIFEST.sha256 \
   config/gramsrv.env.example config/deps.env.example \
   deploy/docker-compose.yml deploy/systemd/gramsrv.service deploy/systemd/gramsrv-admin.service \
   deploy/systemd/gramsrv-deps.service deploy/nginx/gramsrv.conf \

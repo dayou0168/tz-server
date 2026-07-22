@@ -48,26 +48,29 @@ sudo sh -c "docker inspect <redis-container> --format '{{range .Mounts}}{{printl
 ## 4. 校验并预置 1.0.2
 
 ```bash
-sha256sum -c <release-asset>.sha256
-sudo mkdir /opt/gramsrv/releases/<1.0.2-release-id>
-sudo tar -xzf <release-asset> -C /opt/gramsrv/releases/<1.0.2-release-id>
-sudo test -x /opt/gramsrv/releases/<1.0.2-release-id>/bin/gramsrv
-sudo test -x /opt/gramsrv/releases/<1.0.2-release-id>/bin/gramsrv-admin
+RELEASE_BASE=https://github.com/dayou0168/tz-server/releases/download/v1.0.2
+curl -fLO "$RELEASE_BASE/tz-server-1.0.2-linux-amd64.tar.gz"
+curl -fLO "$RELEASE_BASE/gramsrv-official-seed-1.0.2.tar.gz"
+curl -fLO "$RELEASE_BASE/SHA256SUMS.txt"
+sha256sum -c SHA256SUMS.txt
+mkdir tz-server-1.0.2-unpack
+tar -xzf tz-server-1.0.2-linux-amd64.tar.gz -C tz-server-1.0.2-unpack
+test -x tz-server-1.0.2-unpack/tz-server-1.0.2-linux-amd64/bin/telesrv
+test -x tz-server-1.0.2-unpack/tz-server-1.0.2-linux-amd64/bin/telesrv-admin
 ```
 
 先审查新版本文档和配置差异。不得用包内 `.env` 覆盖 `/etc/gramsrv/gramsrv.env`，也不得覆盖 `/var/lib/gramsrv/server_rsa.pem`。
 
 ## 5. 原子切换
 
-在短维护窗口内执行：
+在短维护窗口内从解包目录执行发布包自带的升级脚本；它先备份现有 env 和 PostgreSQL，再安装新目录并原子切换 `current`，失败时恢复旧指针：
 
 ```bash
-sudo systemctl stop gramsrv-admin gramsrv
-sudo ln -sfn /opt/gramsrv/releases/<1.0.2-release-id> /opt/gramsrv/current.new
-sudo mv -Tf /opt/gramsrv/current.new /opt/gramsrv/current
-sudo systemctl start gramsrv
-sudo systemctl start gramsrv-admin
+sudo tz-server-1.0.2-unpack/tz-server-1.0.2-linux-amd64/deploy/scripts/upgrade.sh \
+  --seed-archive "$PWD/gramsrv-official-seed-1.0.2.tar.gz"
 ```
+
+seed 是 1.0.2 的正式 Release 资产；升级机只需上传上述已校验文件，不需要 Telegram session 或重新抓取素材。升级后从日志和协议接口确认 `74/9/907/1814`。
 
 `mv -Tf` 使 `current` 链接切换保持原子性。Core 先启动并完成 migration，Admin 后启动。
 

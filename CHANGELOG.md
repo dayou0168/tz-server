@@ -2,9 +2,9 @@
 
 本文件记录 TZ 私有分发的服务端变化。上游通用能力仍以源码和 README 为准。
 
-## 1.0.2 - 待发布
+## 1.0.2 - 发布候选
 
-发布 tag、Release URL、资产文件名和 SHA256 必须由发布工程模块在产物生成并验证后回填。当前不得把任何候选哈希写成最终值。
+目标 tag 为 `v1.0.2`，标准 Release URL 为 <https://github.com/dayou0168/tz-server/releases/tag/v1.0.2>。发布资产固定为 `tz-server-1.0.2-linux-amd64.tar.gz`、`gramsrv-official-seed-1.0.2.tar.gz` 和 `SHA256SUMS.txt`；发布日期、Actions run 和最终 SHA256 必须在产物生成并验证后回填。当前不得把候选哈希写成最终发布值。
 
 ### 相对 1.0.1 的新增与修复
 

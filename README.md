@@ -37,9 +37,11 @@ The authoritative operator documentation is maintained in Chinese:
 - [Administration guide](docs/admin-guide.zh-CN.md)
 - [Takeover guide](docs/TAKEOVER.md) and [current project state](docs/PROJECT_STATE.md)
 
-As of 2026-07-22, GitHub has no published `tz-server` Release or Actions
-workflow. Do not infer an artifact name or SHA256 from this README; use the
-Release page after the release engineering module fills in the verified facts.
+The 1.0.2 release workflow produces `tz-server-1.0.2-linux-amd64.tar.gz`,
+`gramsrv-official-seed-1.0.2.tar.gz`, and `SHA256SUMS.txt`. Until the release is
+published, treat these names as the release contract rather than proof that an
+asset exists. Final downloads and checksums belong on the
+[`v1.0.2` Release page](https://github.com/dayou0168/tz-server/releases/tag/v1.0.2).
 
 ## Project Keywords
 

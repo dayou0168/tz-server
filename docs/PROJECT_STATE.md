@@ -13,7 +13,7 @@
 | 远端 commit | `440fe4d1562922e7fdcbe34c3eea47a87d106d1f` |
 | commit subject | `feat: add privacy-aware TZ link previews` |
 | 最新 migration | `0096_admin_export_xlsx` |
-| GitHub Actions | 当前无 workflow |
+| GitHub Actions | 1.0.2 候选包含 `release-linux-amd64.yml`；远端 run 待集成推送后验证 |
 | GitHub Releases | 当前为空 |
 
 `main` 中相对 1.0.1 snapshot 的四个直接提交为：
@@ -46,10 +46,13 @@ cd3aaec feat(admin): add readable XLSX chat exports
 
 | 字段 | 状态 |
 |---|---|
-| Release tag | 待发布工程输出 |
+| Release URL | <https://github.com/dayou0168/tz-server/releases/tag/v1.0.2> |
+| Release tag | `v1.0.2`，尚未创建 |
 | Release commit | 待发布工程输出 |
-| Actions run | 待发布工程输出；当前仓库无 workflow |
-| Linux 资产名 | 待发布工程输出 |
+| Actions run | 待发布工程输出 |
+| Linux 资产名 | `tz-server-1.0.2-linux-amd64.tar.gz` |
+| Seed 资产名 | `gramsrv-official-seed-1.0.2.tar.gz` |
+| 校验资产名 | `SHA256SUMS.txt` |
 | Release SHA256 | 待发布工程输出，禁止猜测 |
 | 测试服务器部署版本 | 待部署工程输出 |
 | 部署时间 | 待部署工程输出 |
