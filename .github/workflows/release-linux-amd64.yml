@@ -80,7 +80,21 @@ jobs:
           cmp "${RUNNER_TEMP}/tz-release/tz-server-1.0.2-linux-amd64.tar.gz" \
               "${RUNNER_TEMP}/tz-release-rebuild/tz-server-1.0.2-linux-amd64.tar.gz"
 
+      - name: Preserve self-hosted candidate assets
+        if: github.ref_type != 'tag' && vars.TZ_RELEASE_ARTIFACT_DIR != ''
+        shell: bash
+        env:
+          TZ_RELEASE_ARTIFACT_DIR: ${{ vars.TZ_RELEASE_ARTIFACT_DIR }}
+        run: |
+          set -euo pipefail
+          [[ "${TZ_RELEASE_ARTIFACT_DIR}" = /* ]]
+          target="${TZ_RELEASE_ARTIFACT_DIR}/${GITHUB_RUN_ID}"
+          install -d -m 0700 "${target}"
+          cp "${RUNNER_TEMP}"/tz-release/* "${target}/"
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: github.ref_type != 'tag'
+        continue-on-error: true
         with:
           name: tz-server-1.0.2-linux-amd64
           path: ${{ runner.temp }}/tz-release/*
