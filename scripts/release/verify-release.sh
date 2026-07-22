@@ -28,5 +28,9 @@ for path in \
 done
 (cd "${root}" && sha256sum -c MANIFEST.sha256 >/dev/null)
 file "${root}/bin/telesrv" "${root}/bin/telesrv-admin" | grep -c 'ELF 64-bit LSB executable, x86-64' | grep -qx 2
+if [[ "$(uname -s)" == Linux ]]; then
+  "${root}/bin/telesrv" --version | grep -Fq "${VERSION}"
+  "${root}/bin/telesrv-admin" --version | grep -Fq "${VERSION}"
+fi
 "${REPO_ROOT}/scripts/release/scan-secrets.sh" "${root}"
 echo "release_structure=ok version=${VERSION}"
