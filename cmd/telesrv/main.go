@@ -72,6 +72,9 @@ import (
 )
 
 func main() {
+	if printVersionIfRequested("telesrv") {
+		return
+	}
 	logger, err := newLogger()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "init logger:", err)
@@ -303,6 +306,7 @@ func run(logger *zap.Logger) error {
 	// tg.Layer 由当前导入的 canonical schema 生成；纳入未来 Layer 后无需
 	// 在 telesrv 另维护一份常量。
 	logger.Info("telesrv 启动",
+		zap.String("version", buildMeta.Version),
 		zap.String("listen", cfg.ListenAddr),
 		zap.Int("dc", cfg.DC),
 		zap.String("advertise", net.JoinHostPort(cfg.AdvertiseIP, portStr)),

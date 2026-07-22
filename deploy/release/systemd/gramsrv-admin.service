@@ -1,0 +1,22 @@
+[Unit]
+Description=TZ gramsrv Admin 1.0.2
+Requires=gramsrv.service
+After=gramsrv.service
+
+[Service]
+Type=simple
+User=gramsrv
+Group=gramsrv
+WorkingDirectory=/var/lib/gramsrv
+EnvironmentFile=/etc/gramsrv/gramsrv.env
+ExecStart=/opt/gramsrv/current/bin/telesrv-admin
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gramsrv
+
+[Install]
+WantedBy=multi-user.target

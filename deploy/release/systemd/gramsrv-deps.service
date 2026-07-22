@@ -1,0 +1,17 @@
+[Unit]
+Description=TZ gramsrv PostgreSQL and Redis
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/gramsrv/deps
+EnvironmentFile=/etc/gramsrv/deps.env
+ExecStart=/usr/bin/docker compose --env-file /etc/gramsrv/deps.env -f /opt/gramsrv/deps/docker-compose.yml up -d --remove-orphans
+ExecStop=/usr/bin/docker compose --env-file /etc/gramsrv/deps.env -f /opt/gramsrv/deps/docker-compose.yml down
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

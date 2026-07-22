@@ -22,6 +22,9 @@ import (
 const defaultAdminAPIAddr = "127.0.0.1:2599"
 
 func main() {
+	if printVersionIfRequested("telesrv-admin") {
+		return
+	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
@@ -56,7 +59,7 @@ func run() error {
 		defer cancel()
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
-	log.Printf("telesrv-admin listening on %s", cfg.Addr)
+	log.Printf("telesrv-admin %s (%s) listening on %s", version, valueOrUnknown(gitCommit), cfg.Addr)
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}

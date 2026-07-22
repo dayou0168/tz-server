@@ -1,8 +1,13 @@
 package main
 
-import "runtime/debug"
+import (
+	"fmt"
+	"os"
+	"runtime/debug"
+)
 
 var (
+	version      = "1.0.2"
 	gitCommit    = ""
 	gitBranch    = ""
 	gitTreeState = ""
@@ -10,6 +15,7 @@ var (
 )
 
 type buildMetadata struct {
+	Version   string
 	Commit    string
 	Branch    string
 	TreeState string
@@ -19,6 +25,7 @@ type buildMetadata struct {
 
 func currentBuildMetadata() buildMetadata {
 	meta := buildMetadata{
+		Version:   valueOrUnknown(version),
 		Commit:    valueOrUnknown(gitCommit),
 		Branch:    valueOrUnknown(gitBranch),
 		TreeState: valueOrUnknown(gitTreeState),
@@ -44,6 +51,15 @@ func currentBuildMetadata() buildMetadata {
 	}
 	meta.GoVersion = valueOrUnknown(meta.GoVersion)
 	return meta
+}
+
+func printVersionIfRequested(name string) bool {
+	if len(os.Args) != 2 || (os.Args[1] != "--version" && os.Args[1] != "version") {
+		return false
+	}
+	meta := currentBuildMetadata()
+	fmt.Printf("%s %s (commit %s, built %s, %s)\n", name, meta.Version, meta.Commit, meta.BuildTime, meta.GoVersion)
+	return true
 }
 
 func valueOrUnknown(v string) string {

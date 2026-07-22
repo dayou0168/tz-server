@@ -1,0 +1,24 @@
+[Unit]
+Description=TZ gramsrv core 1.0.2
+Requires=gramsrv-deps.service
+After=gramsrv-deps.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gramsrv
+Group=gramsrv
+WorkingDirectory=/var/lib/gramsrv
+EnvironmentFile=/etc/gramsrv/gramsrv.env
+ExecStart=/opt/gramsrv/current/bin/telesrv
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=1048576
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gramsrv
+
+[Install]
+WantedBy=multi-user.target
