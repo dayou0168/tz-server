@@ -2,6 +2,8 @@
 
 管理后台由两个进程配合：Core 暴露 loopback Admin 写 API，`gramsrv-admin` 提供 Web UI/BFF 和只读查询。API 冻结契约见 [tz-admin-api-v1.md](tz-admin-api-v1.md)。
 
+首次部署、Admin UI 的监听/HTTPS 边界和 systemd 操作见[完整安装教程](installation.zh-CN.md)；版本切换见[升级与回滚](upgrade-rollback.zh-CN.md)。生产 Release 已包含 `telesrv-admin` 二进制和嵌入式 Web 资源，不需要在服务器上另行执行 npm 构建。
+
 ## 1. 上线前检查
 
 - `TELESRV_REGISTRATION_MODE=precreated_only`，自由注册关闭。

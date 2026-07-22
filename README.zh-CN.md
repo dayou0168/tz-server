@@ -2,7 +2,22 @@
 
 `gramsrv` 是 TZ 1.0.2 的服务端，使用 Go 实现 MTProto 接入、聊天与同步、媒体、管理后台和内嵌通话基础设施。它是独立的非官方 Telegram-like backend，与 Telegram 官方及其团队没有关联。
 
-[English README](README.md) · [更新日志](CHANGELOG.md) · [全新安装](docs/installation.zh-CN.md) · [升级与回滚](docs/upgrade-rollback.zh-CN.md) · [接管入口](docs/TAKEOVER.md)
+[v1.0.2 Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.2) · [中文完整安装教程](docs/installation.zh-CN.md) · [升级与回滚](docs/upgrade-rollback.zh-CN.md) · [English README](README.md) · [更新日志](CHANGELOG.md)
+
+## 下载前先看
+
+当前正式版本是 `v1.0.2`。Release 页面中的文件用途不同：
+
+| Release 项目 | 正确含义 |
+|---|---|
+| `tz-server-1.0.2-linux-amd64.tar.gz` | 已编译的 Linux amd64 服务端安装包，不是源码 |
+| `gramsrv-official-seed-1.0.2.tar.gz` | 官方 Reaction + 贴纸素材包，不只是贴纸 |
+| `SHA256SUMS.txt` | 同时校验上述两个必须一起下载的独立文件 |
+| `Source code (zip)` / `Source code (tar.gz)` | GitHub 自动生成的源码快照，不是 Linux 安装包 |
+
+生产新服务器请下载主包、seed 和 `SHA256SUMS.txt`，校验后执行主包内的 `deploy/scripts/install.sh --seed-archive ...`。新服务器无需 Telegram session，也无需重新抓取 seed。GitHub hosted Actions 配额不影响直接下载已经发布的 Release。
+
+seed 负责初始化 Reaction/贴纸 catalog 与素材；聊天中上传或产生的媒体消息存放在运行时 blob 目录，两者不是同一类数据，必须分别备份。完整命令见[中文安装教程](docs/installation.zh-CN.md)。
 
 ## 版本与边界
 
@@ -24,8 +39,8 @@
 |---|---|---|
 | Core | `cmd/telesrv` | MTProto、RPC、实时 updates、媒体、公开链接、Admin 写 API、migration 与后台任务 |
 | Admin | `cmd/telesrv-admin` | 管理后台 Web/BFF、账号与记录查询，并代理受保护的 Admin 写操作 |
-| PostgreSQL | `deploy/docker-compose.yml` | 用户、消息、updates、管理命令、导出任务等持久数据 |
-| Redis | `deploy/docker-compose.yml` | 验证码、限流、分配器和易失态缓存 |
+| PostgreSQL | `deploy/docker-compose.yml` | 开发 Compose 中的持久依赖；不会启动 gramsrv 本体 |
+| Redis | `deploy/docker-compose.yml` | 开发 Compose 中的易失态依赖；不会启动 gramsrv 本体 |
 | Nginx | 运维侧配置 | HTTPS、公开链接和 Admin UI 反向代理；MTProto 2398 通常直接暴露 |
 | TURN/SFU | Core 内嵌 | 私聊通话 relay 与群通话媒体转发；不是单独的第三方服务进程 |
 
@@ -89,30 +104,50 @@ docs/                        配置、安装、升级、发布、接管与 API �
 
 ## 快速开始
 
-本地开发需要 Go `1.25`、Docker Engine + Compose v2。若重建 Admin Web，需要 Node.js `^20.19.0` 或 `>=22.12.0`。直播与完整媒体路径还需要 `ffmpeg`。
+### A. 生产安装（推荐）
+
+Linux amd64 生产环境使用 [`v1.0.2` Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.2) 的已编译主包、官方 seed 和 `SHA256SUMS.txt`。完整流程包含下载校验、`scp`、`install.sh --seed-archive`、systemd、Nginx、HTTPS、Admin、账号创建和验收，见[中文完整安装教程](docs/installation.zh-CN.md)。
+
+### B. 源码构建/开发运行
+
+[`go.mod`](go.mod) 声明最低 Go `1.25.0`。Docker Engine/Desktop + Compose v2 只启动 PostgreSQL 和 Redis；当前 `v1.0.2` 未发布 gramsrv Docker image。
+
+Windows PowerShell：
+
+```powershell
+git clone https://github.com/dayou0168/tz-server.git
+Set-Location tz-server
+git checkout v1.0.2
+docker compose -f deploy/docker-compose.yml up -d
+Copy-Item .env.example .env
+go build -o bin/gramsrv.exe ./cmd/telesrv
+.\bin\gramsrv.exe
+```
+
+Linux/macOS：
 
 ```bash
 git clone https://github.com/dayou0168/tz-server.git
 cd tz-server
+git checkout v1.0.2
 docker compose -f deploy/docker-compose.yml up -d
 cp .env.example .env
 go build -o bin/gramsrv ./cmd/telesrv
 ./bin/gramsrv
 ```
 
-首次启动会生成 `data/server_rsa.pem`、自动执行 migrations、导入仓库内语言包，并在 `0.0.0.0:2398` 监听 MTProto。`.env.example` 中的默认密码和开发验证码只适合本地开发，生产必须全部替换。
+源码方式从仓库根目录运行时，RSA 默认生成到 `data/server_rsa.pem`；生产 Release 则固定为 `/var/lib/gramsrv/server_rsa.pem`。Core 会先执行 migrations、导入语言包和可选 Reaction/贴纸 seed、启动后台 worker，最后监听 `0.0.0.0:2398`。`.env.example` 只适合开发。
 
-如需管理后台：
+Admin 是独立进程，需单独构建和启动；它与 Core 从同一 `.env`、`TELESRV_CONFIG` 或进程环境读取配置：
 
 ```bash
-cd cmd/telesrv-admin/web
-npm ci
-npm run build
-cd ../../..
 go build -o bin/gramsrv-admin ./cmd/telesrv-admin
+./bin/gramsrv-admin
 ```
 
-然后在 `.env` 中至少设置：
+只有修改 Admin Web 源码时，才需要 Node.js 22.12.0+ 并在 Go 构建前运行 `npm --prefix cmd/telesrv-admin/web ci` 和 `npm --prefix cmd/telesrv-admin/web run build`。只构建 Go 服务端不需要 OpenSSL；生产安装脚本生成运行 secrets 时需要 OpenSSL。配套 Telegram Desktop 客户端是另一个仓库/流程，见 [`dayou0168/tz-desktop`](https://github.com/dayou0168/tz-desktop)。
+
+Admin 至少需要以下配置，Core 与 Admin 必须共享同一 API token：
 
 ```env
 TELESRV_REGISTRATION_MODE=precreated_only
@@ -123,7 +158,11 @@ TELESRV_ADMIN_UI_PASSWORD=<独立强密码>
 TELESRV_ADMIN_SESSION_KEY=<至少32字节随机值>
 ```
 
-Core 与 Admin 必须读取同一份 `TELESRV_ADMIN_API_TOKEN`。详细部署步骤见[全新 Linux 安装](docs/installation.zh-CN.md)，后台操作见[管理后台操作说明](docs/admin-guide.zh-CN.md)。
+Windows/macOS 源码方式仅用于开发和验证；生产仍使用 Linux Release、systemd、Nginx 和 HTTPS。
+
+### C. Docker 仅提供依赖
+
+`docker compose -f deploy/docker-compose.yml up -d` 只启动 `postgres` 和 `redis`，不会启动 Core 或 Admin。当前 `v1.0.2` 未发布 gramsrv Docker image，也没有可用的 `docker pull` 或一条命令完整部署方式。
 
 ## 运维文档
 

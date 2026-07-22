@@ -1,5 +1,7 @@
 # GitHub Actions 与 Release 资产
 
+安装服务端请直接阅读[完整安装教程](installation.zh-CN.md)；已有 1.0.1 或旧布局请阅读[升级与回滚](upgrade-rollback.zh-CN.md)。本文只解释发布资产和 Actions 边界。
+
 ## 当前事实
 
 截至 2026-07-22 的 1.0.2 集成事实：
@@ -10,6 +12,10 @@
 - annotated tag `v1.0.2`、tag Actions run 和 GitHub Release 均已完成并验证。
 
 正式资产已从 GitHub Release 重新下载，并在 Linux 上通过 SHA256、解包结构、包内 manifest、ELF `--version` 和 secret scan。
+
+`tz-server-1.0.2-linux-amd64.tar.gz` 是已编译服务端主包，`gramsrv-official-seed-1.0.2.tar.gz` 是独立的官方 Reaction + 贴纸素材包，二者必须一起下载并由 `SHA256SUMS.txt` 校验。Release 页面中的 `Source code (zip/tar.gz)` 是 GitHub 自动生成的源码快照，不是安装包。当前 `v1.0.2` 没有发布 gramsrv Docker image。
+
+GitHub hosted Actions 的运行分钟数、cache 或 artifact 配额只影响新 run/候选产物，不影响用户直接下载已经发布的 Release 资产。
 
 ## 1.0.2 发布回填表
 
@@ -32,7 +38,7 @@
 当前 workflow 承担以下职责：
 
 1. 在 `main` 上接受 `workflow_dispatch` 候选验证，并在 `v1.0.2` tag 上构建正式 Release，记录完整 commit。
-2. 使用 Go 1.25 和满足 Vite 8 要求的 Node.js 构建 Admin Web。
+2. 使用 `go.mod` 声明的 Go 1.25.0 和满足 Vite 8 要求的 Node.js 构建 Admin Web。
 3. 执行 `npm test`、`npm run build`、`go test ./...` 和必要的 PostgreSQL/Redis 集成测试。
 4. 构建 Linux `gramsrv` 与 `gramsrv-admin`，在 Core 中写入 commit、branch/tag、tree state 和 UTC build time。
 5. 打包许可证、README、CHANGELOG、docs、语言包和 migration；排除 `.env`、数据库 dump、RSA 私钥、token、secret、完整邀请 hash 与运行时 blob。
@@ -55,11 +61,12 @@ workflow 只读取 Git checkout 内的 `release-inputs/gramsrv-official-seed-1.0
 正式 Release 生成后，可从 fork 自己的 Release URL 下载并全新安装：
 
 ```bash
-OWNER=<fork-owner>
-RELEASE_BASE="https://github.com/$OWNER/tz-server/releases/download/v1.0.2"
-curl -fLO "$RELEASE_BASE/tz-server-1.0.2-linux-amd64.tar.gz"
-curl -fLO "$RELEASE_BASE/gramsrv-official-seed-1.0.2.tar.gz"
-curl -fLO "$RELEASE_BASE/SHA256SUMS.txt"
+OWNER="your-github-name"
+gh auth status
+gh release download v1.0.2 -R "$OWNER/tz-server" \
+  --pattern 'tz-server-1.0.2-linux-amd64.tar.gz' \
+  --pattern 'gramsrv-official-seed-1.0.2.tar.gz' \
+  --pattern 'SHA256SUMS.txt'
 sha256sum -c SHA256SUMS.txt
 mkdir tz-server-1.0.2-unpack
 tar -xzf tz-server-1.0.2-linux-amd64.tar.gz -C tz-server-1.0.2-unpack
@@ -106,7 +113,7 @@ tar -xzf tz-server-1.0.2-linux-amd64.tar.gz -C tz-server-1.0.2-verify
 
 ## 从源码自行构建
 
-没有正式 Release 时，可以从已确认 commit 自建，但必须标注为“本地构建”，不能冒充官方资产。完整命令见[安装文档第 11 节](installation.zh-CN.md#11-从源码自行构建)。
+没有正式 Release 时，可以从已确认 commit 自建，但必须标注为“本地构建”，不能冒充官方资产。完整命令见[安装文档的源码构建与开发运行](installation.zh-CN.md#b-从源码构建与开发运行)。仓库 Compose 只启动 PostgreSQL/Redis，不能启动 gramsrv 本体。
 
 最低要求：
 
@@ -124,5 +131,6 @@ tar -xzf tz-server-1.0.2-linux-amd64.tar.gz -C tz-server-1.0.2-verify
 - [PROJECT_STATE.md](PROJECT_STATE.md) 的 GitHub 与部署状态；
 - [CHANGELOG.md](../CHANGELOG.md) 的发布日期和 tag；
 - [README.zh-CN.md](../README.zh-CN.md) 中的发布状态入口。
+- [installation.zh-CN.md](installation.zh-CN.md) 和 [upgrade-rollback.zh-CN.md](upgrade-rollback.zh-CN.md) 的真实脚本参数与资产入口。
 
 不需要改代码来完成这些事实回填，但必须重新执行相对链接、版本一致性、敏感信息和 `git diff --check` 验证。
