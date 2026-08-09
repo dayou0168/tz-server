@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"telesrv/internal/authpassword"
 	"telesrv/internal/domain"
 	"telesrv/internal/links"
 	"telesrv/internal/otpdelivery"
@@ -30,14 +31,15 @@ const (
 
 // Service 提供账号安全配置查询。
 type Service struct {
-	passwords   store.PasswordStore
-	reactions   store.AccountReactionSettingsStore
-	settings    store.AccountSettingsStore
-	notify      store.NotifySettingsStore
-	stickers    store.StickerCollectionStore
-	stickerSets store.UserStickerSetStore
-	savedMusic  store.SavedMusicStore
-	business    store.BusinessAutomationStore
+	passwords      store.PasswordStore
+	loginPasswords store.LoginPasswordStore
+	reactions      store.AccountReactionSettingsStore
+	settings       store.AccountSettingsStore
+	notify         store.NotifySettingsStore
+	stickers       store.StickerCollectionStore
+	stickerSets    store.UserStickerSetStore
+	savedMusic     store.SavedMusicStore
+	business       store.BusinessAutomationStore
 	// users 仅用于登录邮箱的 phone→user 解析（sendCode 检测 / login-setup / reset 走 phone）。
 	users                     store.UserStore
 	userCache                 store.UserCache
@@ -113,6 +115,41 @@ func WithUsers(users store.UserStore) ServiceOption {
 	return func(s *Service) {
 		s.users = users
 	}
+}
+
+// WithLoginPasswords enables authenticated users to rotate the password used
+// by the pre-created-account login flow.
+func WithLoginPasswords(passwords store.LoginPasswordStore) ServiceOption {
+	return func(s *Service) {
+		s.loginPasswords = passwords
+	}
+}
+
+// UpdateLoginPassword verifies the current login password and replaces its
+// Argon2id hash. It is intentionally separate from Telegram 2FA.
+func (s *Service) UpdateLoginPassword(ctx context.Context, userID int64, currentPassword, newPassword string) error {
+	if s == nil || s.loginPasswords == nil || userID == 0 {
+		return domain.ErrPasswordHashInvalid
+	}
+	stored, found, err := s.loginPasswords.LoginPasswordByUserID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !found || !authpassword.Verify(stored.Hash, currentPassword) {
+		return domain.ErrPasswordHashInvalid
+	}
+	newHash, err := authpassword.Hash(newPassword)
+	if err != nil {
+		return domain.ErrNewSettingsInvalid
+	}
+	_, found, err = s.loginPasswords.SetLoginPassword(ctx, userID, newHash, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if !found {
+		return domain.ErrPasswordHashInvalid
+	}
+	return nil
 }
 
 // WithPhoneChange 注入改号所需的授权校验、一次性验证码、原子 user+update

@@ -11,6 +11,8 @@ import (
 	"telesrv/internal/store"
 )
 
+const clientLangPackCompatibilityRevision = 1
+
 // Service 提供客户端语言包查询。
 type Service struct {
 	packs         store.LangPackStore
@@ -62,11 +64,23 @@ func (s *Service) GetDifference(ctx context.Context, langPack, langCode string, 
 	if err != nil {
 		return domain.LangPack{}, err
 	}
+	if needsPluralCompatibilityRefresh(pack.Strings) {
+		pack.Version += clientLangPackCompatibilityRevision
+	}
 	pack.FromVersion = fromVersion
 	if pack.Version <= fromVersion {
 		pack.Strings = nil
 	}
 	return pack, nil
+}
+
+func needsPluralCompatibilityRefresh(strings []domain.LangPackString) bool {
+	for _, item := range strings {
+		if item.Pluralized && item.OtherValue != "" && (item.ZeroValue == "" || item.OneValue == "" || item.TwoValue == "" || item.FewValue == "" || item.ManyValue == "") {
+			return true
+		}
+	}
+	return false
 }
 
 // GetStrings 返回指定 key 的语言包字符串。

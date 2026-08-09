@@ -2,7 +2,7 @@ name: tz-server
 
 services:
   tz-server:
-    image: ghcr.io/dayou0168/tz-server:baota-candidate-codex-full-container-deployment
+    image: ghcr.io/dayou0168/tz-server:1.0.4
     container_name: tz-server
     restart: unless-stopped
     network_mode: host

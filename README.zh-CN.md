@@ -1,17 +1,19 @@
-# TZ/gramsrv 服务端 1.0.2
+# TZ/gramsrv 服务端 1.0.4
 
-`gramsrv` 是 TZ 1.0.2 的服务端，使用 Go 实现 MTProto 接入、聊天与同步、媒体、管理后台和内嵌通话基础设施。它是独立的非官方 Telegram-like backend，与 Telegram 官方及其团队没有关联。
+`gramsrv` 是 TZ 1.0.4 的服务端，使用 Go 实现 MTProto 接入、聊天与同步、媒体、管理后台和内嵌通话基础设施。它是独立的非官方 Telegram-like backend，与 Telegram 官方及其团队没有关联。
 
-[v1.0.2 Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.2) · [中文完整安装教程](docs/installation.zh-CN.md) · [升级与回滚](docs/upgrade-rollback.zh-CN.md) · [English README](README.md) · [更新日志](CHANGELOG.md)
+[v1.0.4 Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.4) · [宝塔 Compose 一键安装](deploy/compose/BAOTA_INSTALL.zh-CN.md) · [中文完整安装教程](docs/installation.zh-CN.md) · [升级与回滚](docs/upgrade-rollback.zh-CN.md) · [English README](README.md) · [更新日志](CHANGELOG.md)
 
 ## 下载前先看
 
-当前正式版本是 `v1.0.2`。Release 页面中的文件用途不同：
+当前正式版本是 `v1.0.4`。Release 页面中的文件用途不同：
 
 | Release 项目 | 正确含义 |
 |---|---|
-| `tz-server-1.0.2-linux-amd64.tar.gz` | 已编译的 Linux amd64 服务端安装包，不是源码 |
-| `gramsrv-official-seed-1.0.2.tar.gz` | 官方 Reaction + 贴纸素材包，不只是贴纸 |
+| `tz-server-1.0.4-linux-amd64.tar.gz` | 已编译的 Linux amd64 服务端安装包，不是源码 |
+| `gramsrv-official-seed-1.0.4.tar.gz` | 官方 Reaction + 贴纸素材包；内容复用并校验自 1.0.2 seed |
+| `ghcr.io/dayou0168/tz-server:1.0.4` | 宝塔使用的 PostgreSQL、Redis、Core、Admin 全容器镜像 |
+| `ghcr.io/dayou0168/tz-server:core-1.0.4` | 面向外置 PostgreSQL/Redis 的精简核心镜像 |
 | `SHA256SUMS.txt` | 同时校验上述两个必须一起下载的独立文件 |
 | `Source code (zip)` / `Source code (tar.gz)` | GitHub 自动生成的源码快照，不是 Linux 安装包 |
 
@@ -23,13 +25,13 @@ seed 负责初始化 Reaction/贴纸 catalog 与素材；聊天中上传或产�
 
 | 项目 | 当前文档事实 |
 |---|---|
-| 服务端版本 | `1.0.2` |
+| 服务端版本 | `1.0.4` |
 | 权威仓库 | `dayou0168/tz-server` |
 | 默认分支 | `main` |
 | 协议基线 | canonical Layer 228，exact Layer 225-228 compatibility profiles |
 | 数据库 schema | 最新 migration `0096` |
-| 匹配客户端 | `dayou0168/tz-desktop` 1.0.2；服务端与客户端应成对发布 |
-| 发布状态 | `v1.0.2` 已发布；commit、Actions run 和 SHA256 见 [`v1.0.2` Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.2)、[发布说明](docs/release.zh-CN.md)和 [PROJECT_STATE](docs/PROJECT_STATE.md) |
+| 匹配客户端 | `dayou0168/tz-desktop`、`tz-android`、`tz-ios` 1.0.4；服务端与客户端应成对发布 |
+| 发布状态 | `v1.0.4` 由 GitHub Actions 构建发布，资产与 SHA256 见 [`v1.0.4` Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.4) |
 
 本仓库包含服务端源码、已构建的 Admin Web 静态资源，以及 Git 跟踪的 1.0.2 锁定官方 seed 原包；Release 同时提供独立 seed 资产。仓库不包含生产凭据、私钥、完整邀请 hash 或 Telegram session。
 

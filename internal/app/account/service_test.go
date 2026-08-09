@@ -11,9 +11,37 @@ import (
 
 	"golang.org/x/crypto/pbkdf2"
 
+	"telesrv/internal/authpassword"
 	"telesrv/internal/domain"
 	"telesrv/internal/store/memory"
 )
+
+func TestUpdateLoginPassword(t *testing.T) {
+	ctx := context.Background()
+	users := memory.NewUserStore()
+	currentHash, err := authpassword.Hash("current-password")
+	if err != nil {
+		t.Fatalf("hash current password: %v", err)
+	}
+	user, err := users.CreateWithLoginPassword(ctx, domain.User{Phone: "+88810001", FirstName: "Alice"}, currentHash, time.Now())
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(memory.NewPasswordStore(), WithLoginPasswords(users))
+	if err := svc.UpdateLoginPassword(ctx, user.ID, "wrong-password", "new-password"); !errors.Is(err, domain.ErrPasswordHashInvalid) {
+		t.Fatalf("wrong current password error = %v", err)
+	}
+	if err := svc.UpdateLoginPassword(ctx, user.ID, "current-password", "short"); !errors.Is(err, domain.ErrNewSettingsInvalid) {
+		t.Fatalf("short new password error = %v", err)
+	}
+	if err := svc.UpdateLoginPassword(ctx, user.ID, "current-password", "new-password"); err != nil {
+		t.Fatalf("update login password: %v", err)
+	}
+	stored, found, err := users.LoginPasswordByUserID(ctx, user.ID)
+	if err != nil || !found || !authpassword.Verify(stored.Hash, "new-password") {
+		t.Fatalf("stored login password = %+v, found=%v, err=%v", stored, found, err)
+	}
+}
 
 func TestPasswordSRPRoundTrip(t *testing.T) {
 	ctx := context.Background()

@@ -154,6 +154,35 @@ func TestLegacyLangpackGetStrings(t *testing.T) {
 	}
 }
 
+func TestLangpackPluralizedStringsAlwaysHaveFallbacks(t *testing.T) {
+	items := tgLangPackStrings([]domain.LangPackString{{
+		Key:        "lng_profile_shared_links",
+		Pluralized: true,
+		OtherValue: "{count} 条分享的链接",
+	}})
+	if len(items) != 1 {
+		t.Fatalf("strings = %+v, want one pluralized string", items)
+	}
+	plural, ok := items[0].(*tg.LangPackStringPluralized)
+	if !ok {
+		t.Fatalf("string = %T, want LangPackStringPluralized", items[0])
+	}
+	if plural.ZeroValue == "" || plural.OneValue == "" || plural.TwoValue == "" || plural.FewValue == "" || plural.ManyValue == "" || plural.OtherValue == "" {
+		t.Fatalf("plural fallbacks = %+v, want every form populated", plural)
+	}
+	var encoded bin.Buffer
+	if err := plural.Encode(&encoded); err != nil {
+		t.Fatalf("encode pluralized string: %v", err)
+	}
+	var decoded tg.LangPackStringPluralized
+	if err := decoded.Decode(&encoded); err != nil {
+		t.Fatalf("decode pluralized string: %v", err)
+	}
+	if decoded.OneValue != plural.OtherValue {
+		t.Fatalf("decoded one value = %q, want fallback %q", decoded.OneValue, plural.OtherValue)
+	}
+}
+
 func TestLegacyUpdatesGetDifference(t *testing.T) {
 	r := New(Config{DC: 2, IP: "127.0.0.1", Port: 2398}, Deps{}, zaptest.NewLogger(t), clock.System)
 

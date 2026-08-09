@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -12,6 +13,12 @@ import (
 	"telesrv/internal/compat/tdesktop"
 	"telesrv/internal/domain"
 )
+
+const tzLoginPasswordSettingsHint = "TZ_LOGIN_PASSWORD_V1"
+
+type loginPasswordUpdater interface {
+	UpdateLoginPassword(ctx context.Context, userID int64, currentPassword, newPassword string) error
+}
 
 // registerAccount 注册 account.* RPC handler。
 func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
@@ -606,6 +613,17 @@ func (r *Router) onAccountUpdatePasswordSettings(ctx context.Context, req *tg.Ac
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
 		return false, internalErr()
+	}
+	if req.NewSettings.Hint == tzLoginPasswordSettingsHint {
+		parts := bytes.SplitN(req.NewSettings.NewPasswordHash, []byte{0}, 2)
+		updater, ok := r.deps.Account.(loginPasswordUpdater)
+		if len(parts) != 2 || len(parts[0]) == 0 || len(parts[1]) == 0 || !ok {
+			return false, newSettingsInvalidErr()
+		}
+		if err := updater.UpdateLoginPassword(ctx, userID, string(parts[0]), string(parts[1])); err != nil {
+			return false, passwordErr(err)
+		}
+		return true, nil
 	}
 	input, err := domainPasswordInputSettings(req.NewSettings)
 	if err != nil {
