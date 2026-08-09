@@ -33,13 +33,14 @@ grep -Fq '127.0.0.1:${TZ_REDIS_HOST_PORT:-16379}:6379' "${compose_source}"
 grep -Fq './secrets/server_rsa.pem:/run/secrets/server_rsa.pem:ro' "${compose_source}"
 
 baota_source="${COMPOSE_ROOT}/baota-compose.yml"
-grep -Fq '/www/docker/tz-server/server_rsa.pem:/input/server_rsa.pem:ro' "${baota_source}"
-grep -Fq 'TELESRV_ADMIN_UI_PASSWORD_FILE: /run/secrets/admin_ui_password' "${baota_source}"
-grep -Fq 'TELESRV_STICKER_SEED_DIR: /var/lib/gramsrv/seed/sticker-seed' "${baota_source}"
-grep -Fq 'blob-data:/var/lib/gramsrv/blobs' "${baota_source}"
-! grep -Eq '0\.0\.0\.0:(2399|2401|2600|5432|6379|15432|16379)' "${baota_source}"
+grep -Fq '/www/docker/tz-server/server_rsa.pem:/config/server_rsa.pem:ro' "${baota_source}"
+grep -Fq 'network_mode: host' "${baota_source}"
+grep -Fq 'ADMIN_PASSWORD: "替换为管理后台密码"' "${baota_source}"
+grep -Fq 'tz_server_data:/var/lib/tz-server' "${baota_source}"
+test "$(grep -c '^    image:' "${baota_source}")" -eq 1
 
 grep -Fq 'USER 10001:10001' "${COMPOSE_ROOT}/Dockerfile"
 ! grep -Eq 'COPY .*\.(pem|key)' "${COMPOSE_ROOT}/Dockerfile"
+bash -n "${COMPOSE_ROOT}/all-in-one-entrypoint.sh"
 
 echo "TZ production Compose static verification passed."

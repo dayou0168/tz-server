@@ -27,7 +27,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
       -ldflags="-s -w -X main.version=${TZ_VERSION} -X main.gitCommit=${TZ_COMMIT} -X main.buildTime=${TZ_BUILD_TIME}" \
       -o /out/telesrv-admin ./cmd/telesrv-admin
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim AS production
 ARG TZ_VERSION=dev
 ARG TZ_COMMIT=unknown
 LABEL org.opencontainers.image.title="TZ gramsrv" \
@@ -56,3 +56,29 @@ RUN chmod 0755 /opt/gramsrv/bin/telesrv /opt/gramsrv/bin/telesrv-admin /usr/loca
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/tz-entrypoint"]
 CMD ["/opt/gramsrv/bin/telesrv"]
+
+FROM production AS all-in-one
+USER root
+
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      openssl postgresql redis-server supervisor && \
+    rm -rf /var/lib/apt/lists/* && \
+    install -d -o 10001 -g 10001 -m 0750 /var/lib/tz-server
+
+COPY --chown=0:0 deploy/compose/all-in-one-entrypoint.sh /usr/local/bin/tz-all-in-one-entrypoint
+COPY --chown=0:0 deploy/compose/supervisord.conf /etc/supervisor/conf.d/tz-server.conf
+RUN chmod 0755 /usr/local/bin/tz-all-in-one-entrypoint && \
+    curl -fL --retry 5 \
+      https://github.com/dayou0168/tz-server/releases/download/v1.0.2/gramsrv-official-seed-1.0.2.tar.gz \
+      -o /tmp/seed.tar.gz && \
+    echo 'd26e8cd555619a2f6ef90c660a8d10784bc629115be2c7df029548c56eb68951  /tmp/seed.tar.gz' | sha256sum -c - && \
+    mkdir -p /opt/gramsrv/data/sticker-seed && \
+    tar -xzf /tmp/seed.tar.gz -C /tmp && \
+    cd /tmp/sticker-seed && sha256sum -c --quiet SHA256SUMS && \
+    cp -a /tmp/sticker-seed/. /opt/gramsrv/data/sticker-seed/ && \
+    rm -rf /tmp/seed.tar.gz /tmp/sticker-seed && \
+    chown -R 10001:10001 /opt/gramsrv/data/sticker-seed
+
+ENTRYPOINT ["/usr/local/bin/tz-all-in-one-entrypoint"]
+CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/tz-server.conf"]

@@ -1,0 +1,128 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+data_dir=/var/lib/tz-server
+secrets_dir="${data_dir}/secrets"
+postgres_dir="${data_dir}/postgres"
+redis_dir="${data_dir}/redis"
+rsa_source=/config/server_rsa.pem
+rsa_target="${secrets_dir}/server_rsa.pem"
+
+: "${SERVER_NAME:=tztg.tianze8.cc}"
+: "${ADVERTISE_IP:=107.148.229.136}"
+: "${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}"
+: "${DEV_AUTH_CODE:?DEV_AUTH_CODE is required}"
+
+case "${ADMIN_PASSWORD}" in
+  *替换*) echo '请先替换 ADMIN_PASSWORD。' >&2; exit 1 ;;
+esac
+[[ "${DEV_AUTH_CODE}" =~ ^[0-9]{5}$ ]] || {
+  echo 'DEV_AUTH_CODE 必须是 5 位数字。' >&2
+  exit 1
+}
+
+install -d -m 0750 "${data_dir}" "${secrets_dir}"
+install -d -o 10001 -g 10001 -m 0750 \
+  "${data_dir}/blobs" "${data_dir}/maptiles" "${data_dir}/livestream"
+install -d -o postgres -g postgres -m 0700 "${postgres_dir}"
+install -d -o redis -g redis -m 0750 "${redis_dir}"
+
+[[ -s "${rsa_source}" ]] || {
+  echo "找不到旧 RSA 私钥：${rsa_source}" >&2
+  exit 1
+}
+openssl rsa -in "${rsa_source}" -check -noout >/dev/null
+if [[ -e "${rsa_target}" ]]; then
+  cmp -s "${rsa_source}" "${rsa_target}" || {
+    echo '挂载的 RSA 私钥与数据卷中的现有私钥不同，已拒绝启动。' >&2
+    exit 1
+  }
+else
+  install -m 0400 -o 10001 -g 10001 "${rsa_source}" "${rsa_target}"
+fi
+openssl rsa -in "${rsa_target}" -RSAPublicKey_out \
+  -out "${secrets_dir}/server_rsa.pub" >/dev/null 2>&1
+chown 10001:10001 "${secrets_dir}/server_rsa.pub"
+chmod 0444 "${secrets_dir}/server_rsa.pub"
+
+secret() {
+  local name="$1" bytes="$2" path="${secrets_dir}/${name}"
+  if [[ ! -s "${path}" ]]; then
+    openssl rand -hex "${bytes}" >"${path}"
+    chmod 0400 "${path}"
+  fi
+  cat "${path}"
+}
+
+postgres_password="$(secret postgres_password 24)"
+redis_password="$(secret redis_password 24)"
+admin_api_token="$(secret admin_api_token 32)"
+admin_session_key="$(secret admin_session_key 32)"
+turn_secret="$(secret turn_secret 32)"
+
+pg_bindir="$(dirname "$(find /usr/lib/postgresql -type f -name postgres -print -quit)")"
+[[ -x "${pg_bindir}/postgres" ]] || {
+  echo '找不到 PostgreSQL 服务端程序。' >&2
+  exit 1
+}
+if [[ ! -s "${postgres_dir}/PG_VERSION" ]]; then
+  password_file="$(mktemp)"
+  trap 'rm -f "${password_file:-}"' EXIT
+  printf '%s\n' "${postgres_password}" >"${password_file}"
+  chown postgres:postgres "${password_file}"
+  runuser -u postgres -- "${pg_bindir}/initdb" \
+    -D "${postgres_dir}" --username=gramsrv --pwfile="${password_file}" \
+    --auth-local=trust --auth-host=scram-sha-256 >/dev/null
+  runuser -u postgres -- "${pg_bindir}/pg_ctl" -D "${postgres_dir}" \
+    -o '-c listen_addresses=127.0.0.1 -p 15432' -w start >/dev/null
+  runuser -u postgres -- "${pg_bindir}/createdb" \
+    -h /var/run/postgresql -p 15432 -U gramsrv -O gramsrv gramsrv
+  runuser -u postgres -- "${pg_bindir}/pg_ctl" -D "${postgres_dir}" -m fast -w stop >/dev/null
+  rm -f "${password_file}"
+  trap - EXIT
+fi
+
+export TELESRV_LISTEN=0.0.0.0:2398
+export TELESRV_ADVERTISE_IP="${ADVERTISE_IP}"
+export TELESRV_DC=2
+export TELESRV_RSA_KEY="${rsa_target}"
+export TELESRV_POSTGRES_DSN="postgres://gramsrv:${postgres_password}@127.0.0.1:15432/gramsrv?sslmode=disable"
+export TELESRV_REDIS_ADDR=127.0.0.1:16379
+export TELESRV_REDIS_PASSWORD="${redis_password}"
+export TELESRV_ADMIN_API_ADDR=127.0.0.1:2399
+export TELESRV_ADMIN_API_TOKEN="${admin_api_token}"
+export TELESRV_ADMIN_UI_ADDR=127.0.0.1:2600
+export TELESRV_ADMIN_UI_PASSWORD="${ADMIN_PASSWORD}"
+export TELESRV_ADMIN_SESSION_KEY="${admin_session_key}"
+export TELESRV_PUBLIC_BASE_URL="https://${SERVER_NAME}"
+export TELESRV_PUBLIC_WEB_BASE_URL="https://${SERVER_NAME}"
+export TELESRV_PUBLIC_LINK_WEB_ADDR=127.0.0.1:2401
+export TELESRV_PASSKEY_RP_ID="${SERVER_NAME}"
+export TELESRV_PHONE_CODE_DELIVERY_PROVIDER=development
+export TELESRV_DEV_AUTH_CODE="${DEV_AUTH_CODE}"
+export TELESRV_REGISTRATION_MODE=precreated_only
+export TELESRV_LANGPACK_SEED_DIR=/opt/gramsrv/data/langpack
+export TELESRV_STICKER_SEED_DIR=/opt/gramsrv/data/sticker-seed
+export TELESRV_BLOB_DIR="${data_dir}/blobs"
+export TELESRV_MAPTILE_CACHE_DIR="${data_dir}/maptiles"
+export TELESRV_SFU_ENABLE=true
+export TELESRV_SFU_UDP_PORT=12399
+export TELESRV_SFU_ADVERTISE_IP="${ADVERTISE_IP}"
+export TELESRV_TURN_ENABLE=true
+export TELESRV_TURN_UDP_PORT=12400
+export TELESRV_TURN_ADVERTISE_IP="${ADVERTISE_IP}"
+export TELESRV_TURN_SECRET="${turn_secret}"
+export TELESRV_TURN_RELAY_MIN_PORT=12500
+export TELESRV_TURN_RELAY_MAX_PORT=12999
+export TELESRV_LIVESTREAM_RTMP_ADDR=127.0.0.1:2400
+export TELESRV_LIVESTREAM_FFMPEG_PATH=/usr/bin/ffmpeg
+export TELESRV_LIVESTREAM_WORK_DIR="${data_dir}/livestream"
+export TZ=UTC
+
+export TZ_POSTGRES_DIR="${postgres_dir}"
+export TZ_POSTGRES_BINDIR="${pg_bindir}"
+export TZ_REDIS_DIR="${redis_dir}"
+export TZ_REDIS_PASSWORD="${redis_password}"
+
+echo "TZ 服务端正在启动：${SERVER_NAME} (${ADVERTISE_IP})"
+exec "$@"
