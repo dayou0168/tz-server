@@ -130,7 +130,7 @@ services:
   gramsrv-admin:
     <<: *app-security
     image: ${TZ_IMAGE_REF:?set TZ_IMAGE_REF in .env}
-    entrypoint: ["/opt/gramsrv/bin/telesrv-admin"]
+    command: ["/opt/gramsrv/bin/telesrv-admin"]
     network_mode: host
     environment: *app-environment
     depends_on:

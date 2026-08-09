@@ -175,6 +175,7 @@ Windows/macOS 源码方式仅用于开发和验证；生产仍使用 Linux Relea
 - [Admin API v1](docs/tz-admin-api-v1.md)：冻结的写操作契约。
 - [完整配置参数](docs/configuration.zh-CN.md)：所有环境变量及默认值。
 - [生产全容器部署](deploy/compose/README.zh-CN.md)：宝塔 Docker、完整 Compose、旧 RSA 密钥、备份与升级。
+- [宝塔单文件 Compose 安装](deploy/compose/BAOTA_INSTALL.zh-CN.md)：上传旧私钥后，直接粘贴 YAML 安装。
 
 ## 安全底线
 

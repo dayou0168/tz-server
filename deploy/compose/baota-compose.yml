@@ -1,0 +1,247 @@
+name: tz-gramsrv
+
+x-app-security: &app-security
+  user: "10001:10001"
+  network_mode: host
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=512m
+  restart: unless-stopped
+  init: true
+
+x-app-environment: &app-environment
+  TZ: UTC
+  TELESRV_LISTEN: 0.0.0.0:2398
+  TELESRV_ADVERTISE_IP: 107.148.229.136
+  TELESRV_DC: "2"
+  TELESRV_RSA_KEY: /run/secrets/server_rsa.pem
+  TELESRV_POSTGRES_ADDR: 127.0.0.1:15432
+  TELESRV_POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+  TELESRV_REDIS_ADDR: 127.0.0.1:16379
+  TELESRV_REDIS_PASSWORD_FILE: /run/secrets/redis_password
+  TELESRV_REDIS_DB: "0"
+  TELESRV_ADMIN_API_ADDR: 127.0.0.1:2399
+  TELESRV_ADMIN_API_TOKEN_FILE: /run/secrets/admin_api_token
+  TELESRV_ADMIN_UI_ADDR: 127.0.0.1:2600
+  TELESRV_ADMIN_UI_PASSWORD_FILE: /run/secrets/admin_ui_password
+  TELESRV_ADMIN_SESSION_KEY_FILE: /run/secrets/admin_session_key
+  TELESRV_PUBLIC_BASE_URL: https://tztg.tianze8.cc
+  TELESRV_PUBLIC_WEB_BASE_URL: https://tztg.tianze8.cc
+  TELESRV_PUBLIC_APP_SCHEME: tz
+  TELESRV_PUBLIC_APP_NAME: TZ
+  TELESRV_PUBLIC_LINK_WEB_ADDR: 127.0.0.1:2401
+  TELESRV_PASSKEY_RP_ID: tztg.tianze8.cc
+  TELESRV_PHONE_CODE_DELIVERY_PROVIDER: development
+  TELESRV_DEV_AUTH_CODE_FILE: /run/secrets/dev_auth_code
+  TELESRV_REGISTRATION_MODE: precreated_only
+  TELESRV_LANGPACK_SEED_DIR: /opt/gramsrv/data/langpack
+  TELESRV_STICKER_SEED_DIR: /var/lib/gramsrv/seed/sticker-seed
+  TELESRV_BLOB_DIR: /var/lib/gramsrv/blobs
+  TELESRV_MAPTILE_CACHE_DIR: /var/lib/gramsrv/maptiles
+  TELESRV_SFU_ENABLE: "true"
+  TELESRV_SFU_UDP_PORT: "12399"
+  TELESRV_SFU_ADVERTISE_IP: 107.148.229.136
+  TELESRV_TURN_ENABLE: "true"
+  TELESRV_TURN_UDP_PORT: "12400"
+  TELESRV_TURN_ADVERTISE_IP: 107.148.229.136
+  TELESRV_TURN_SECRET_FILE: /run/secrets/turn_secret
+  TELESRV_TURN_RELAY_MIN_PORT: "12500"
+  TELESRV_TURN_RELAY_MAX_PORT: "12999"
+  TELESRV_CALL_TURN_CREDENTIAL_TTL: 6h
+  TELESRV_LIVESTREAM_RTMP_ADDR: 127.0.0.1:2400
+  TELESRV_LIVESTREAM_FFMPEG_PATH: /usr/bin/ffmpeg
+  TELESRV_LIVESTREAM_WORK_DIR: /var/lib/gramsrv/livestream
+  TELESRV_LOG_LEVEL: info
+
+services:
+  secrets-init:
+    image: alpine:3.22
+    user: "0:0"
+    restart: "no"
+    volumes:
+      - /www/docker/tz-server/server_rsa.pem:/input/server_rsa.pem:ro
+      - runtime-secrets:/run/secrets
+      - blob-data:/var/lib/gramsrv/blobs
+      - maptile-data:/var/lib/gramsrv/maptiles
+      - livestream-data:/var/lib/gramsrv/livestream
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        apk add --no-cache openssl >/dev/null
+        test -s /input/server_rsa.pem
+        openssl rsa -in /input/server_rsa.pem -check -noout >/dev/null
+        if [ -e /run/secrets/server_rsa.pem ]; then
+          cmp -s /input/server_rsa.pem /run/secrets/server_rsa.pem || {
+            echo 'Existing RSA key differs; refusing to replace it.' >&2
+            exit 1
+          }
+        else
+          cp /input/server_rsa.pem /run/secrets/server_rsa.pem
+        fi
+        generate_hex() {
+          file="$$1"
+          bytes="$$2"
+          if [ ! -s "/run/secrets/$$file" ]; then
+            openssl rand -hex "$$bytes" >"/run/secrets/$$file"
+          fi
+        }
+        generate_hex postgres_password 24
+        generate_hex redis_password 24
+        generate_hex admin_api_token 32
+        generate_hex admin_ui_password 18
+        generate_hex admin_session_key 32
+        generate_hex turn_secret 32
+        if [ ! -s /run/secrets/dev_auth_code ]; then
+          number="$$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+          printf '%05d\n' "$$((number % 100000))" >/run/secrets/dev_auth_code
+        fi
+        openssl rsa -in /run/secrets/server_rsa.pem -RSAPublicKey_out -out /run/secrets/server_rsa.pub >/dev/null 2>&1
+        chown -R 10001:10001 /run/secrets
+        chmod 0444 /run/secrets/*
+        chown -R 10001:10001 \
+          /var/lib/gramsrv/blobs \
+          /var/lib/gramsrv/maptiles \
+          /var/lib/gramsrv/livestream
+
+  seed-init:
+    image: alpine:3.22
+    user: "0:0"
+    restart: "no"
+    volumes:
+      - seed-data:/seed
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        expected=d26e8cd555619a2f6ef90c660a8d10784bc629115be2c7df029548c56eb68951
+        if [ -f /seed/.package-sha256 ]; then
+          test "$$(cat /seed/.package-sha256)" = "$$expected"
+          exit 0
+        fi
+        test ! -e /seed/sticker-seed
+        test ! -e /seed/.new
+        apk add --no-cache curl >/dev/null
+        mkdir /seed/.new
+        curl -fL --retry 5 \
+          https://github.com/dayou0168/tz-server/releases/download/v1.0.2/gramsrv-official-seed-1.0.2.tar.gz \
+          -o /seed/.new/seed.tar.gz
+        echo "$$expected  /seed/.new/seed.tar.gz" | sha256sum -c -
+        tar -xzf /seed/.new/seed.tar.gz -C /seed/.new
+        cd /seed/.new/sticker-seed
+        sha256sum -c --quiet SHA256SUMS
+        cd /seed
+        mv /seed/.new/sticker-seed /seed/sticker-seed
+        rm -f /seed/.new/seed.tar.gz
+        rmdir /seed/.new
+        echo "$$expected" >/seed/.package-sha256
+        chown -R 10001:10001 /seed
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: gramsrv
+      POSTGRES_USER: gramsrv
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      TZ: UTC
+    command:
+      - postgres
+      - -c
+      - max_locks_per_transaction=512
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
+      - -c
+      - track_io_timing=on
+    ports:
+      - 127.0.0.1:15432:5432
+    volumes:
+      - runtime-secrets:/run/secrets:ro
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gramsrv -d gramsrv"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+    command:
+      - /bin/sh
+      - -ec
+      - exec redis-server --appendonly yes --requirepass "$$(cat /run/secrets/redis_password)"
+    ports:
+      - 127.0.0.1:16379:6379
+    volumes:
+      - runtime-secrets:/run/secrets:ro
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$(cat /run/secrets/redis_password)\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  gramsrv:
+    <<: *app-security
+    image: ghcr.io/dayou0168/tz-server:candidate-codex-full-container-deployment
+    environment: *app-environment
+    volumes:
+      - runtime-secrets:/run/secrets:ro
+      - seed-data:/var/lib/gramsrv/seed:ro
+      - blob-data:/var/lib/gramsrv/blobs
+      - maptile-data:/var/lib/gramsrv/maptiles
+      - livestream-data:/var/lib/gramsrv/livestream
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+      seed-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:2401/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 60s
+
+  gramsrv-admin:
+    <<: *app-security
+    image: ghcr.io/dayou0168/tz-server:candidate-codex-full-container-deployment
+    command: ["/opt/gramsrv/bin/telesrv-admin"]
+    environment: *app-environment
+    volumes:
+      - runtime-secrets:/run/secrets:ro
+    depends_on:
+      gramsrv:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:2600/"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+volumes:
+  runtime-secrets:
+  seed-data:
+  postgres-data:
+  redis-data:
+  blob-data:
+  maptile-data:
+  livestream-data:

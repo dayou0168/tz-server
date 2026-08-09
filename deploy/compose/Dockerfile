@@ -50,7 +50,9 @@ WORKDIR /opt/gramsrv
 COPY --from=builder --chown=0:0 /out/telesrv /out/telesrv-admin /opt/gramsrv/bin/
 COPY --chown=0:0 data/langpack /opt/gramsrv/data/langpack
 COPY --chown=0:0 VERSION LICENSE /opt/gramsrv/
-RUN chmod 0755 /opt/gramsrv/bin/telesrv /opt/gramsrv/bin/telesrv-admin
+COPY --chown=0:0 deploy/compose/container-entrypoint.sh /usr/local/bin/tz-entrypoint
+RUN chmod 0755 /opt/gramsrv/bin/telesrv /opt/gramsrv/bin/telesrv-admin /usr/local/bin/tz-entrypoint
 
 USER 10001:10001
-ENTRYPOINT ["/opt/gramsrv/bin/telesrv"]
+ENTRYPOINT ["/usr/local/bin/tz-entrypoint"]
+CMD ["/opt/gramsrv/bin/telesrv"]

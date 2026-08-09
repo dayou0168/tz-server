@@ -48,6 +48,8 @@ jobs:
       - name: Verify image users and binaries
         run: |
           test "$(docker image inspect tz-gramsrv:ci --format '{{.Config.User}}')" = "10001:10001"
+          test "$(docker image inspect tz-gramsrv:ci --format '{{json .Config.Entrypoint}}')" = '["/usr/local/bin/tz-entrypoint"]'
+          docker run --rm --entrypoint /bin/sh tz-gramsrv:ci -n /usr/local/bin/tz-entrypoint
           docker run --rm --entrypoint /opt/gramsrv/bin/telesrv tz-gramsrv:ci --version
           docker run --rm --entrypoint /opt/gramsrv/bin/telesrv-admin tz-gramsrv:ci --version
       - name: Publish GHCR image
