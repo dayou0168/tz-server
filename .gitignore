@@ -19,6 +19,9 @@ __pycache__/
 *.pem
 *.key
 /secrets/
+/deploy/compose/secrets/
+/deploy/compose/state/
+/deploy/compose/backups/
 /data/*
 !/data/langpack/
 !/data/langpack/**

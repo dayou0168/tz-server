@@ -5,14 +5,15 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INPUT="${1:?seed tar.gz is required}"
 OUTPUT_DIR="${2:-${REPO_ROOT}/out/release}"
 VERSION="$(tr -d '\r\n' <"${REPO_ROOT}/VERSION")"
-LOCK_FILE="${REPO_ROOT}/release-inputs/gramsrv-official-seed-${VERSION}.lock"
+SEED_SOURCE_VERSION="1.0.2"
+LOCK_FILE="${REPO_ROOT}/release-inputs/gramsrv-official-seed-${SEED_SOURCE_VERSION}.lock"
 WORK_DIR="${OUTPUT_DIR}/.gramsrv-official-seed-${VERSION}.verify"
 
 source "${LOCK_FILE}"
 actual_size="$(stat -c '%s' "${INPUT}")"
 actual_hash="$(sha256sum "${INPUT}" | awk '{print $1}')"
 if [[ "$(basename "${INPUT}")" != "${filename}" || "${actual_size}" != "${size}" || "${actual_hash}" != "${package_sha256}" ]]; then
-  echo "Seed package does not match the locked 1.0.2 release input." >&2
+  echo "Seed package does not match the locked ${SEED_SOURCE_VERSION} release input." >&2
   exit 1
 fi
 if tar -tzf "${INPUT}" | grep -E '(^/|(^|/)\.\.(/|$))' >/dev/null; then
@@ -47,8 +48,9 @@ grep -F "seed stats: reactions=${reactions} sets=${sets} docs=${documents} blobs
 "${REPO_ROOT}/scripts/release/scan-secrets.sh" "${seed_root}" >&2
 
 mkdir -p "${OUTPUT_DIR}"
-cp "${INPUT}" "${OUTPUT_DIR}/${filename}.new"
-mv "${OUTPUT_DIR}/${filename}.new" "${OUTPUT_DIR}/${filename}"
-copied_hash="$(sha256sum "${OUTPUT_DIR}/${filename}" | awk '{print $1}')"
+output_filename="gramsrv-official-seed-${VERSION}.tar.gz"
+cp "${INPUT}" "${OUTPUT_DIR}/${output_filename}.new"
+mv "${OUTPUT_DIR}/${output_filename}.new" "${OUTPUT_DIR}/${output_filename}"
+copied_hash="$(sha256sum "${OUTPUT_DIR}/${output_filename}" | awk '{print $1}')"
 [[ "${copied_hash}" == "${package_sha256}" ]]
-echo "${OUTPUT_DIR}/${filename}"
+echo "${OUTPUT_DIR}/${output_filename}"

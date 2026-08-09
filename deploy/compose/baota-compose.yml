@@ -1,0 +1,25 @@
+name: tz-server
+
+services:
+  tz-server:
+    image: ghcr.io/dayou0168/tz-server:1.0.4
+    container_name: tz-server
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      SERVER_NAME: "tztg.tianze8.cc"
+      ADVERTISE_IP: "107.148.229.136"
+      ADMIN_PASSWORD: "替换为管理后台密码"
+    volumes:
+      - /www/docker/tz-server/server_rsa.pem:/config/server_rsa.pem:ro
+      - tz_server_data:/var/lib/tz-server
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:2401/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 90s
+
+volumes:
+  tz_server_data:
+    name: tz_server_data

@@ -1,5 +1,5 @@
 [Unit]
-Description=TZ gramsrv core 1.0.2
+Description=TZ gramsrv core 1.0.4
 Requires=gramsrv-deps.service
 After=gramsrv-deps.service network-online.target
 Wants=network-online.target

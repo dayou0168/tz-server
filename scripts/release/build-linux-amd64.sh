@@ -56,7 +56,7 @@ cp "${REPO_ROOT}/deploy/release/docker-compose.yml" "${STAGE}/deploy/docker-comp
 cp -a "${REPO_ROOT}/deploy/release/systemd/." "${STAGE}/deploy/systemd/"
 cp -a "${REPO_ROOT}/deploy/release/nginx/." "${STAGE}/deploy/nginx/"
 cp -a "${REPO_ROOT}/deploy/release/scripts/." "${STAGE}/deploy/scripts/"
-cp "${REPO_ROOT}/release-inputs/gramsrv-official-seed-${VERSION}.lock" "${STAGE}/deploy/seed.lock"
+cp "${REPO_ROOT}/release-inputs/gramsrv-official-seed-1.0.2.lock" "${STAGE}/deploy/seed.lock"
 cp -a "${REPO_ROOT}/deploy/migrations" "${STAGE}/deploy/migrations"
 cp -a "${REPO_ROOT}/data/langpack" "${STAGE}/data/langpack"
 chmod 0755 "${STAGE}/bin/telesrv" "${STAGE}/bin/telesrv-admin" "${STAGE}/deploy/scripts/"*.sh

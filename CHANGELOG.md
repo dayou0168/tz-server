@@ -2,6 +2,14 @@
 
 本文件记录 TZ 私有分发的服务端变化。上游通用能力仍以源码和 README 为准。
 
+## 1.0.4 - 2026-08-10
+
+- 修复 Admin 账号列表遗漏“已创建但从未登录”账号的问题；此类账号显示为 0 台设备、从未活跃。
+- 为 Android 与 iOS 客户端增加登录密码修改协议，校验旧密码后使用 Argon2id 保存新密码；该密码独立于 Telegram 两步验证。
+- 补齐语言包复数字符串缺失形式，修复联系人资料页中共享图片、视频、文件、链接、GIF 和共同群组只有图标、没有数量文字的问题。
+- 发布宝塔全容器镜像 `ghcr.io/dayou0168/tz-server:1.0.4`，以及精简核心镜像 `ghcr.io/dayou0168/tz-server:core-1.0.4`；正式部署不再依赖 `latest` 或候选分支标签。
+- 1.0.4 发布包复用内容未变化且经过原哈希锁校验的 1.0.2 官方媒体 seed，并以 1.0.4 资产文件名发布。
+
 ## 1.0.2 - 2026-07-22
 
 tag `v1.0.2` 已从 commit `a4072ec72e467307c0ae6e175df2b7f251fc6096` 发布到 <https://github.com/dayou0168/tz-server/releases/tag/v1.0.2>。正式 Actions run 为 <https://github.com/dayou0168/tz-server/actions/runs/29913581409>；三项资产及最终 SHA256 见 [docs/release.zh-CN.md](docs/release.zh-CN.md)。

@@ -36,14 +36,38 @@ func tgLangPackStrings(items []domain.LangPackString) []tg.LangPackStringClass {
 			continue
 		}
 		if item.Pluralized {
+			fallback := item.OtherValue
+			if fallback == "" {
+				fallback = item.OneValue
+			}
+			zeroValue := item.ZeroValue
+			if zeroValue == "" {
+				zeroValue = fallback
+			}
+			oneValue := item.OneValue
+			if oneValue == "" {
+				oneValue = fallback
+			}
+			twoValue := item.TwoValue
+			if twoValue == "" {
+				twoValue = fallback
+			}
+			fewValue := item.FewValue
+			if fewValue == "" {
+				fewValue = fallback
+			}
+			manyValue := item.ManyValue
+			if manyValue == "" {
+				manyValue = fallback
+			}
 			out = append(out, &tg.LangPackStringPluralized{
 				Key:        item.Key,
-				ZeroValue:  item.ZeroValue,
-				OneValue:   item.OneValue,
-				TwoValue:   item.TwoValue,
-				FewValue:   item.FewValue,
-				ManyValue:  item.ManyValue,
-				OtherValue: item.OtherValue,
+				ZeroValue:  zeroValue,
+				OneValue:   oneValue,
+				TwoValue:   twoValue,
+				FewValue:   fewValue,
+				ManyValue:  manyValue,
+				OtherValue: fallback,
 			})
 			continue
 		}
