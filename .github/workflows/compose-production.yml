@@ -64,6 +64,7 @@ jobs:
           docker run --rm --entrypoint /opt/gramsrv/bin/telesrv-admin tz-gramsrv:ci --version
           test "$(docker image inspect tz-gramsrv:baota-ci --format '{{json .Config.Entrypoint}}')" = '["/usr/local/bin/tz-all-in-one-entrypoint"]'
           docker run --rm --entrypoint /bin/bash tz-gramsrv:baota-ci -n /usr/local/bin/tz-all-in-one-entrypoint
+          docker run --rm --entrypoint /bin/bash tz-gramsrv:baota-ci -c "postgres --version | grep -Eq ' 17\\.'"
           docker run --rm --entrypoint /usr/bin/supervisord tz-gramsrv:baota-ci --version
       - name: Verify all-in-one first-run initialization
         run: |

@@ -57,15 +57,24 @@ USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/tz-entrypoint"]
 CMD ["/opt/gramsrv/bin/telesrv"]
 
-FROM production AS all-in-one
-USER root
+FROM postgres:17-bookworm AS all-in-one
+ARG TZ_VERSION=dev
+ARG TZ_COMMIT=unknown
+LABEL org.opencontainers.image.title="TZ gramsrv all-in-one" \
+      org.opencontainers.image.version="${TZ_VERSION}" \
+      org.opencontainers.image.revision="${TZ_COMMIT}" \
+      org.opencontainers.image.source="https://github.com/dayou0168/tz-server"
 
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      openssl postgresql redis-server supervisor && \
+      ca-certificates curl ffmpeg openssl redis-server supervisor tzdata && \
     rm -rf /var/lib/apt/lists/* && \
+    groupadd --gid 10001 gramsrv && \
+    useradd --uid 10001 --gid 10001 --home-dir /var/lib/gramsrv --shell /usr/sbin/nologin gramsrv && \
     install -d -o 10001 -g 10001 -m 0750 /var/lib/tz-server
 
+WORKDIR /opt/gramsrv
+COPY --from=production --chown=0:0 /opt/gramsrv/ /opt/gramsrv/
 COPY --chown=0:0 deploy/compose/all-in-one-entrypoint.sh /usr/local/bin/tz-all-in-one-entrypoint
 COPY --chown=0:0 deploy/compose/supervisord.conf /etc/supervisor/conf.d/tz-server.conf
 RUN chmod 0755 /usr/local/bin/tz-all-in-one-entrypoint && \
