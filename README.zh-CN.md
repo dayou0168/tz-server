@@ -162,7 +162,7 @@ Windows/macOS 源码方式仅用于开发和验证；生产仍使用 Linux Relea
 
 ### C. Docker 仅提供依赖
 
-`docker compose -f deploy/docker-compose.yml up -d` 只启动 `postgres` 和 `redis`，不会启动 Core 或 Admin。当前 `v1.0.2` 未发布 gramsrv Docker image，也没有可用的 `docker pull` 或一条命令完整部署方式。
+`deploy/docker-compose.yml` 是旧的本地开发依赖，只启动 `postgres` 和 `redis`。生产全容器方案位于 `deploy/compose/`，从 `ghcr.io/dayou0168/tz-server` 拉取同一镜像运行 Core/Admin，并由同一个 Compose 管理 PostgreSQL 17 和 Redis 7。
 
 ## 运维文档
 
@@ -174,6 +174,7 @@ Windows/macOS 源码方式仅用于开发和验证；生产仍使用 Linux Relea
 - [当前项目状态](docs/PROJECT_STATE.md)：GitHub `main`、Release、测试服务器和未验证范围。
 - [Admin API v1](docs/tz-admin-api-v1.md)：冻结的写操作契约。
 - [完整配置参数](docs/configuration.zh-CN.md)：所有环境变量及默认值。
+- [生产全容器部署](deploy/compose/README.zh-CN.md)：宝塔 Docker、完整 Compose、旧 RSA 密钥、备份与升级。
 
 ## 安全底线
 

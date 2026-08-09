@@ -1,0 +1,148 @@
+name: tz-gramsrv
+
+x-app-environment: &app-environment
+  TZ: UTC
+  TELESRV_LISTEN: 0.0.0.0:2398
+  TELESRV_ADVERTISE_IP: ${TZ_ADVERTISE_IP:?set TZ_ADVERTISE_IP in .env}
+  TELESRV_DC: "2"
+  TELESRV_RSA_KEY: /run/secrets/server_rsa.pem
+  TELESRV_POSTGRES_DSN: postgres://gramsrv:${TZ_POSTGRES_PASSWORD:?set TZ_POSTGRES_PASSWORD in .env}@127.0.0.1:${TZ_POSTGRES_HOST_PORT:-15432}/gramsrv?sslmode=disable
+  TELESRV_REDIS_ADDR: 127.0.0.1:${TZ_REDIS_HOST_PORT:-16379}
+  TELESRV_REDIS_PASSWORD: ${TZ_REDIS_PASSWORD:?set TZ_REDIS_PASSWORD in .env}
+  TELESRV_REDIS_DB: "0"
+  TELESRV_ADMIN_API_ADDR: 127.0.0.1:2399
+  TELESRV_ADMIN_API_TOKEN: ${TZ_ADMIN_API_TOKEN:?set TZ_ADMIN_API_TOKEN in .env}
+  TELESRV_ADMIN_UI_ADDR: 127.0.0.1:2600
+  TELESRV_ADMIN_UI_PASSWORD: ${TZ_ADMIN_UI_PASSWORD:?set TZ_ADMIN_UI_PASSWORD in .env}
+  TELESRV_ADMIN_SESSION_KEY: ${TZ_ADMIN_SESSION_KEY:?set TZ_ADMIN_SESSION_KEY in .env}
+  TELESRV_PUBLIC_BASE_URL: https://${TZ_PUBLIC_HOST:?set TZ_PUBLIC_HOST in .env}
+  TELESRV_PUBLIC_WEB_BASE_URL: https://${TZ_PUBLIC_HOST:?set TZ_PUBLIC_HOST in .env}
+  TELESRV_PUBLIC_APP_SCHEME: ${TZ_PUBLIC_APP_SCHEME:-tz}
+  TELESRV_PUBLIC_APP_NAME: ${TZ_PUBLIC_APP_NAME:-TZ}
+  TELESRV_PUBLIC_LINK_WEB_ADDR: 127.0.0.1:2401
+  TELESRV_PASSKEY_RP_ID: ${TZ_PUBLIC_HOST:?set TZ_PUBLIC_HOST in .env}
+  TELESRV_PHONE_CODE_DELIVERY_PROVIDER: ${TZ_PHONE_CODE_DELIVERY_PROVIDER:-development}
+  TELESRV_DEV_AUTH_CODE: ${TZ_DEV_AUTH_CODE:?set TZ_DEV_AUTH_CODE in .env}
+  TELESRV_REGISTRATION_MODE: ${TZ_REGISTRATION_MODE:-precreated_only}
+  TELESRV_LANGPACK_SEED_DIR: /opt/gramsrv/data/langpack
+  TELESRV_STICKER_SEED_DIR: /var/lib/gramsrv/sticker-seed
+  TELESRV_BLOB_DIR: /var/lib/gramsrv/blobs
+  TELESRV_MAPTILE_CACHE_DIR: /var/lib/gramsrv/maptiles
+  TELESRV_SFU_ENABLE: ${TZ_SFU_ENABLE:-true}
+  TELESRV_SFU_UDP_PORT: "12399"
+  TELESRV_SFU_ADVERTISE_IP: ${TZ_ADVERTISE_IP:?set TZ_ADVERTISE_IP in .env}
+  TELESRV_TURN_ENABLE: ${TZ_TURN_ENABLE:-true}
+  TELESRV_TURN_UDP_PORT: "12400"
+  TELESRV_TURN_ADVERTISE_IP: ${TZ_ADVERTISE_IP:?set TZ_ADVERTISE_IP in .env}
+  TELESRV_TURN_SECRET: ${TZ_TURN_SECRET:?set TZ_TURN_SECRET in .env}
+  TELESRV_TURN_RELAY_MIN_PORT: "12500"
+  TELESRV_TURN_RELAY_MAX_PORT: "12999"
+  TELESRV_CALL_TURN_CREDENTIAL_TTL: 6h
+  TELESRV_LIVESTREAM_RTMP_ADDR: 127.0.0.1:2400
+  TELESRV_LIVESTREAM_FFMPEG_PATH: /usr/bin/ffmpeg
+  TELESRV_LIVESTREAM_WORK_DIR: /var/lib/gramsrv/livestream
+  TELESRV_LOG_LEVEL: ${TZ_LOG_LEVEL:-info}
+
+x-app-security: &app-security
+  user: "10001:10001"
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=512m
+  restart: unless-stopped
+  init: true
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    command:
+      - postgres
+      - -c
+      - max_locks_per_transaction=512
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
+      - -c
+      - track_io_timing=on
+    environment:
+      POSTGRES_DB: gramsrv
+      POSTGRES_USER: gramsrv
+      POSTGRES_PASSWORD: ${TZ_POSTGRES_PASSWORD:?set TZ_POSTGRES_PASSWORD in .env}
+      TZ: UTC
+    ports:
+      - 127.0.0.1:${TZ_POSTGRES_HOST_PORT:-15432}:5432
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gramsrv -d gramsrv"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  redis:
+    image: redis:7-alpine
+    command: ["sh", "-ec", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${TZ_REDIS_PASSWORD:?set TZ_REDIS_PASSWORD in .env}
+    ports:
+      - 127.0.0.1:${TZ_REDIS_HOST_PORT:-16379}:6379
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  gramsrv:
+    <<: *app-security
+    image: ${TZ_IMAGE_REF:?set TZ_IMAGE_REF in .env}
+    network_mode: host
+    environment: *app-environment
+    volumes:
+      - ./secrets/server_rsa.pem:/run/secrets/server_rsa.pem:ro
+      - ./state/blobs:/var/lib/gramsrv/blobs
+      - ./state/maptiles:/var/lib/gramsrv/maptiles
+      - ./state/livestream:/var/lib/gramsrv/livestream
+      - ./state/sticker-seed:/var/lib/gramsrv/sticker-seed:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:2401/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 60s
+
+  gramsrv-admin:
+    <<: *app-security
+    image: ${TZ_IMAGE_REF:?set TZ_IMAGE_REF in .env}
+    entrypoint: ["/opt/gramsrv/bin/telesrv-admin"]
+    network_mode: host
+    environment: *app-environment
+    depends_on:
+      gramsrv:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:2600/"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+volumes:
+  postgres-data:
+  redis-data:
