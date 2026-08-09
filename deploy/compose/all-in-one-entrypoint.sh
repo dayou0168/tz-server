@@ -11,15 +11,10 @@ rsa_target="${secrets_dir}/server_rsa.pem"
 : "${SERVER_NAME:=tztg.tianze8.cc}"
 : "${ADVERTISE_IP:=107.148.229.136}"
 : "${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}"
-: "${DEV_AUTH_CODE:?DEV_AUTH_CODE is required}"
 
 case "${ADMIN_PASSWORD}" in
   *替换*) echo '请先替换 ADMIN_PASSWORD。' >&2; exit 1 ;;
 esac
-[[ "${DEV_AUTH_CODE}" =~ ^[0-9]{5}$ ]] || {
-  echo 'DEV_AUTH_CODE 必须是 5 位数字。' >&2
-  exit 1
-}
 
 install -d -m 0750 "${data_dir}" "${secrets_dir}"
 install -d -o 10001 -g 10001 -m 0750 \
@@ -98,8 +93,6 @@ export TELESRV_PUBLIC_BASE_URL="https://${SERVER_NAME}"
 export TELESRV_PUBLIC_WEB_BASE_URL="https://${SERVER_NAME}"
 export TELESRV_PUBLIC_LINK_WEB_ADDR=127.0.0.1:2401
 export TELESRV_PASSKEY_RP_ID="${SERVER_NAME}"
-export TELESRV_PHONE_CODE_DELIVERY_PROVIDER=development
-export TELESRV_DEV_AUTH_CODE="${DEV_AUTH_CODE}"
 export TELESRV_REGISTRATION_MODE=precreated_only
 export TELESRV_LANGPACK_SEED_DIR=/opt/gramsrv/data/langpack
 export TELESRV_STICKER_SEED_DIR=/opt/gramsrv/data/sticker-seed

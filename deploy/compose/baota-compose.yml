@@ -10,7 +10,6 @@ services:
       SERVER_NAME: "tztg.tianze8.cc"
       ADVERTISE_IP: "107.148.229.136"
       ADMIN_PASSWORD: "替换为管理后台密码"
-      DEV_AUTH_CODE: "替换为5位数字登录验证码"
     volumes:
       - /www/docker/tz-server/server_rsa.pem:/config/server_rsa.pem:ro
       - tz_server_data:/var/lib/tz-server
