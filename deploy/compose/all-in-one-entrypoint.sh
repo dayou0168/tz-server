@@ -28,14 +28,32 @@ install -d -o redis -g redis -m 0750 "${redis_dir}"
   exit 1
 }
 openssl rsa -in "${rsa_source}" -check -noout >/dev/null
+
+rsa_public_fingerprint() {
+  openssl pkey -in "$1" -pubout -outform DER 2>/dev/null |
+    openssl dgst -sha256 -r | awk '{print $1}'
+}
+
+source_rsa_fingerprint="$(rsa_public_fingerprint "${rsa_source}")"
 if [[ -e "${rsa_target}" ]]; then
-  cmp -s "${rsa_source}" "${rsa_target}" || {
+  openssl rsa -in "${rsa_target}" -check -noout >/dev/null
+  target_rsa_fingerprint="$(rsa_public_fingerprint "${rsa_target}")"
+  [[ "${source_rsa_fingerprint}" == "${target_rsa_fingerprint}" ]] || {
     echo '挂载的 RSA 私钥与数据卷中的现有私钥不同，已拒绝启动。' >&2
     exit 1
   }
-else
-  install -m 0400 -o 10001 -g 10001 "${rsa_source}" "${rsa_target}"
 fi
+
+# telesrv parses PKCS#1 only. OpenSSL 3 may create PKCS#8 even when using
+# `genrsa`, so normalize the encoding while preserving the exact RSA key.
+rsa_temp="$(mktemp "${secrets_dir}/server_rsa.pem.tmp.XXXXXX")"
+trap 'rm -f "${rsa_temp:-}"' EXIT
+openssl rsa -in "${rsa_source}" -traditional -out "${rsa_temp}" >/dev/null 2>&1
+chown 10001:10001 "${rsa_temp}"
+chmod 0400 "${rsa_temp}"
+mv -f "${rsa_temp}" "${rsa_target}"
+trap - EXIT
+
 openssl rsa -in "${rsa_target}" -RSAPublicKey_out \
   -out "${secrets_dir}/server_rsa.pub" >/dev/null 2>&1
 chown 10001:10001 "${secrets_dir}/server_rsa.pub"
