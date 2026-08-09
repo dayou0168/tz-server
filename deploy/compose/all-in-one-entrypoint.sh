@@ -41,7 +41,10 @@ chown 10001:10001 "${secrets_dir}/server_rsa.pub"
 chmod 0444 "${secrets_dir}/server_rsa.pub"
 
 secret() {
-  local name="$1" bytes="$2" path="${secrets_dir}/${name}"
+  local name bytes path
+  name="$1"
+  bytes="$2"
+  path="${secrets_dir}/${name}"
   if [[ ! -s "${path}" ]]; then
     openssl rand -hex "${bytes}" >"${path}"
     chmod 0400 "${path}"
