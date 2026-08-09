@@ -70,7 +70,12 @@ jobs:
           set -euo pipefail
           test_root="$(mktemp -d)"
           test_volume="tz-baota-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          test_container="tz-baota-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           cleanup() {
+            if docker container inspect "$test_container" >/dev/null 2>&1; then
+              docker stop --time 10 "$test_container" >/dev/null
+              docker rm "$test_container" >/dev/null
+            fi
             docker volume rm "$test_volume" >/dev/null 2>&1 || true
             rm -f "$test_root/server_rsa.pem"
             rmdir "$test_root" 2>/dev/null || true
@@ -83,6 +88,26 @@ jobs:
             -v "$test_root/server_rsa.pem:/config/server_rsa.pem:ro" \
             -v "$test_volume:/var/lib/tz-server" \
             tz-gramsrv:baota-ci /bin/true
+          docker run --detach \
+            --name "$test_container" \
+            --network host \
+            -e SERVER_NAME=localhost \
+            -e ADVERTISE_IP=127.0.0.1 \
+            -e ADMIN_PASSWORD=ci-only-admin-password \
+            -v "$test_root/server_rsa.pem:/config/server_rsa.pem:ro" \
+            -v "$test_volume:/var/lib/tz-server" \
+            tz-gramsrv:baota-ci >/dev/null
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --max-time 5 http://127.0.0.1:2401/healthz >/dev/null; then
+              exit 0
+            fi
+            if [ "$(docker inspect --format '{{.State.Running}}' "$test_container")" != true ]; then
+              break
+            fi
+            sleep 5
+          done
+          docker logs "$test_container"
+          exit 1
       - name: Publish GHCR image
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:

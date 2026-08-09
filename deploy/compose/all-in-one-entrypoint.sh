@@ -17,7 +17,7 @@ case "${ADMIN_PASSWORD}" in
 esac
 
 install -d -m 0755 "${data_dir}"
-install -d -m 0750 "${secrets_dir}"
+install -d -o 0 -g 10001 -m 0750 "${secrets_dir}"
 install -d -o 10001 -g 10001 -m 0750 \
   "${data_dir}/blobs" "${data_dir}/maptiles" "${data_dir}/livestream"
 install -d -o postgres -g postgres -m 0700 "${postgres_dir}"
