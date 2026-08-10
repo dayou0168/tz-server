@@ -9,6 +9,9 @@ rsa_source=/config/server_rsa.pem
 rsa_target="${secrets_dir}/server_rsa.pem"
 
 : "${SERVER_NAME:=tztg.tianze8.cc}"
+: "${PUBLIC_HOST:=${SERVER_NAME}}"
+: "${PUBLIC_APP_SCHEME:=tz}"
+: "${PUBLIC_APP_NAME:=TZ}"
 : "${ADVERTISE_IP:=107.148.229.136}"
 : "${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}"
 
@@ -111,8 +114,10 @@ export TELESRV_ADMIN_API_TOKEN="${admin_api_token}"
 export TELESRV_ADMIN_UI_ADDR=127.0.0.1:2600
 export TELESRV_ADMIN_UI_PASSWORD="${ADMIN_PASSWORD}"
 export TELESRV_ADMIN_SESSION_KEY="${admin_session_key}"
-export TELESRV_PUBLIC_BASE_URL="https://${SERVER_NAME}"
-export TELESRV_PUBLIC_WEB_BASE_URL="https://${SERVER_NAME}"
+export TELESRV_PUBLIC_BASE_URL="https://${PUBLIC_HOST}"
+export TELESRV_PUBLIC_WEB_BASE_URL="https://${PUBLIC_HOST}"
+export TELESRV_PUBLIC_APP_SCHEME="${PUBLIC_APP_SCHEME}"
+export TELESRV_PUBLIC_APP_NAME="${PUBLIC_APP_NAME}"
 export TELESRV_PUBLIC_LINK_WEB_ADDR=127.0.0.1:2401
 export TELESRV_PASSKEY_RP_ID="${SERVER_NAME}"
 export TELESRV_REGISTRATION_MODE=precreated_only

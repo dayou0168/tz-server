@@ -2,6 +2,12 @@
 
 本文件记录 TZ 私有分发的服务端变化。上游通用能力仍以源码和 README 为准。
 
+## 1.0.5 - 2026-08-10
+
+- 修复宝塔全容器部署未设置 TZ App Scheme 的问题；公开邀请页现在生成 `tz://` 深度链接，不再生成无人注册的 `telesrv://` 链接。
+- 将 MTProto 通信域名与公开链接域名拆分为 `SERVER_NAME` 和 `PUBLIC_HOST`；正式模板分别使用 `tztg.tianze8.cc` 与 `tg.tianze8.cc`。
+- 发布 `ghcr.io/dayou0168/tz-server:1.0.5` 和 `ghcr.io/dayou0168/tz-server:core-1.0.5` 版本镜像。
+
 ## 1.0.4 - 2026-08-10
 
 - 修复 Admin 账号列表遗漏“已创建但从未登录”账号的问题；此类账号显示为 0 台设备、从未活跃。

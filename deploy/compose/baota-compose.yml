@@ -2,12 +2,15 @@ name: tz-server
 
 services:
   tz-server:
-    image: ghcr.io/dayou0168/tz-server:1.0.4
+    image: ghcr.io/dayou0168/tz-server:1.0.5
     container_name: tz-server
     restart: unless-stopped
     network_mode: host
     environment:
       SERVER_NAME: "tztg.tianze8.cc"
+      PUBLIC_HOST: "tg.tianze8.cc"
+      PUBLIC_APP_SCHEME: "tz"
+      PUBLIC_APP_NAME: "TZ"
       ADVERTISE_IP: "107.148.229.136"
       ADMIN_PASSWORD: "替换为管理后台密码"
     volumes:
