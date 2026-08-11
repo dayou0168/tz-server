@@ -155,6 +155,7 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
+	mux.HandleFunc("GET /.well-known/assetlinks.json", h.androidAssetLinks)
 	mux.HandleFunc("GET /_public/avatar/{username}", h.publicAvatar)
 	mux.HandleFunc("GET /addstickers/{shortName}", h.addStickers)
 	mux.HandleFunc("GET /addemoji/{shortName}", h.addEmoji)
@@ -181,6 +182,28 @@ type handler struct {
 func (h *handler) healthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write([]byte("ok\n"))
+}
+
+const androidAssetLinksJSON = `[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.tianze.tz",
+      "sha256_cert_fingerprints": [
+        "F7:7C:34:D2:85:28:09:74:BA:8D:19:55:F2:BB:94:74:3A:0A:AC:24:61:6D:97:DF:8B:A6:09:43:78:E0:11:16"
+      ]
+    }
+  }
+]
+`
+
+func (h *handler) androidAssetLinks(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write([]byte(androidAssetLinksJSON))
 }
 
 func (h *handler) addStickers(w http.ResponseWriter, r *http.Request) {

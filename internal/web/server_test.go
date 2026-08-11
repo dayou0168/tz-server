@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,43 @@ import (
 
 	"telesrv/internal/domain"
 )
+
+func TestHandlerServesAndroidAssetLinks(t *testing.T) {
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/.well-known/assetlinks.json", nil)
+
+	newTestHandler(t, fakeResolver{}, "https://tg.tianze8.cc").ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	if got := rr.Header().Get("Cache-Control"); got != "public, max-age=3600" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	var statements []struct {
+		Relation []string `json:"relation"`
+		Target   struct {
+			Namespace   string   `json:"namespace"`
+			PackageName string   `json:"package_name"`
+			Fingerprints []string `json:"sha256_cert_fingerprints"`
+		} `json:"target"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &statements); err != nil {
+		t.Fatalf("invalid assetlinks JSON: %v", err)
+	}
+	if len(statements) != 1 ||
+		len(statements[0].Relation) != 1 ||
+		statements[0].Relation[0] != "delegate_permission/common.handle_all_urls" ||
+		statements[0].Target.Namespace != "android_app" ||
+		statements[0].Target.PackageName != "com.tianze.tz" ||
+		len(statements[0].Target.Fingerprints) != 1 ||
+		statements[0].Target.Fingerprints[0] != "F7:7C:34:D2:85:28:09:74:BA:8D:19:55:F2:BB:94:74:3A:0A:AC:24:61:6D:97:DF:8B:A6:09:43:78:E0:11:16" {
+		t.Fatalf("unexpected assetlinks statement: %+v", statements)
+	}
+}
 
 func newTestHandler(t *testing.T, resolver StickerSetResolver, publicBaseURL string) http.Handler {
 	t.Helper()
