@@ -30,7 +30,7 @@ seed 负责初始化 Reaction/贴纸 catalog 与素材；聊天中上传或产�
 | 权威仓库 | `dayou0168/tz-server` |
 | 默认分支 | `main` |
 | 协议基线 | canonical Layer 228，exact Layer 225-228 compatibility profiles |
-| 数据库 schema | 最新 migration `0175` |
+| 数据库 schema | 最新 migration `0179` |
 | 匹配客户端 | canonical Layer 228，客户端精确兼容层 225-228；本次服务端同步不要求重新编译客户端 |
 | 发布状态 | `v1.0.6` 由 GitHub Actions 构建发布，资产与 SHA256 见 [`v1.0.6` Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.6) |
 

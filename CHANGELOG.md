@@ -8,7 +8,7 @@
 - 新增并完善私密聊天、媒体搜索、频道统计、Premium/Stars、收藏用户名与号码、验证徽章、系统广播、GIF 目录、对象存储和更新服务。
 - 保留 TZ 差异化功能：预创建账号加登录密码、后台创建与重置密码、未登录账号列表、聊天记录管理与 XLSX 导出、固定 DC2、私有 RSA、宝塔全容器部署及 `tg.tianze8.cc` 公开链接。
 - 公开 `/.well-known/assetlinks.json`，使 `com.tianze.tz` 能验证 Android App Links。
-- 数据库迁移基线升级到 `0175`；升级前必须备份数据库和 RSA 密钥。
+- 数据库迁移基线升级到 `0179`；兼容 TZ 旧版 `0093-0096` 迁移编号，升级前必须备份数据库和 RSA 密钥。
 - 发布 `ghcr.io/dayou0168/tz-server:1.0.6` 与 `ghcr.io/dayou0168/tz-server:core-1.0.6`。
 
 ## 1.0.5 - 2026-08-10

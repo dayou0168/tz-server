@@ -1,5 +1,5 @@
 ALTER TABLE admin_exports
-    DROP CONSTRAINT admin_exports_target_check;
+    DROP CONSTRAINT IF EXISTS admin_exports_target_check;
 
 ALTER TABLE admin_exports
     ADD CONSTRAINT admin_exports_target_check CHECK (
@@ -9,7 +9,7 @@ ALTER TABLE admin_exports
     );
 
 ALTER TABLE admin_exports
-    DROP CONSTRAINT admin_exports_type_check;
+    DROP CONSTRAINT IF EXISTS admin_exports_type_check;
 
 ALTER TABLE admin_exports
     ADD CONSTRAINT admin_exports_type_check CHECK (
@@ -17,17 +17,17 @@ ALTER TABLE admin_exports
     );
 
 ALTER TABLE admin_exports
-    ADD COLUMN snapshot_message_id bigint NOT NULL DEFAULT 0,
-    ADD COLUMN started_at timestamptz,
-    ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now(),
-    ADD COLUMN lease_expires_at timestamptz;
+    ADD COLUMN IF NOT EXISTS snapshot_message_id bigint NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS started_at timestamptz,
+    ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS lease_expires_at timestamptz;
 
-CREATE INDEX admin_exports_worker_idx
+CREATE INDEX IF NOT EXISTS admin_exports_worker_idx
     ON admin_exports (status, lease_expires_at, created_at, export_id)
     WHERE conversation_type = 'private_owner'
       AND status IN ('queued', 'running');
 
-CREATE TABLE admin_export_chunks (
+CREATE TABLE IF NOT EXISTS admin_export_chunks (
     export_id text NOT NULL REFERENCES admin_exports(export_id) ON DELETE CASCADE,
     chunk_no integer NOT NULL,
     content bytea NOT NULL,
@@ -41,6 +41,6 @@ CREATE TABLE admin_export_chunks (
 -- Admin record queries intentionally include retained soft-deleted rows.  The
 -- existing client read-model indexes are partial on NOT deleted and therefore
 -- cannot serve this account-owner view.
-CREATE INDEX message_boxes_admin_owner_private_seek_idx
+CREATE INDEX IF NOT EXISTS message_boxes_admin_owner_private_seek_idx
     ON message_boxes (owner_user_id, peer_id, message_date DESC, box_id DESC)
     WHERE peer_type = 'user';

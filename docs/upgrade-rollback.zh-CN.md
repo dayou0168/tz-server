@@ -248,7 +248,7 @@ sudo /opt/gramsrv/current/deploy/scripts/rollback.sh \
 
 该选项会停止 Core/Admin，并通过 `pg_restore --clean --if-exists` 改写数据库。它不会自动恢复 Redis、RSA、媒体 blob 或 seed。执行前必须确认备份目录、停机窗口和数据丢失边界。
 
-`0096_admin_export_xlsx.down.sql` 在存在 `format='xlsx'` 的导出记录时会拒绝降级；不要把 migration down 当作常规回滚步骤，也不要为了通过 down 而删除审计记录。
+`0179_admin_export_xlsx.down.sql` 在存在 `format='xlsx'` 的导出记录时会拒绝降级；不要把 migration down 当作常规回滚步骤，也不要为了通过 down 而删除审计记录。
 
 ## 9. 回滚后检查
 
