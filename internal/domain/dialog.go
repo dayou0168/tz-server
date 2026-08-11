@@ -6,6 +6,9 @@ type PeerType string
 const (
 	PeerTypeUser    PeerType = "user"
 	PeerTypeChannel PeerType = "channel"
+	// PeerTypeCommunity identifies a Layer 228 Community container. Communities
+	// have dialog pin/notify state but never own messages, read boundaries or pts.
+	PeerTypeCommunity PeerType = "community"
 	// PeerTypeFolder 仅用于 dialog 置顶事件中表达 dialogPeerFolder
 	// （archive folder 行本身被置顶/取消置顶），ID 为 folder_id。
 	PeerTypeFolder PeerType = "folder"
@@ -66,24 +69,29 @@ func (p Peer) IsSelfUser(userID int64) bool {
 
 // Dialog 是账号的一条会话摘要。
 type Dialog struct {
-	Peer                  Peer
-	ChannelLeft           bool
-	FolderID              int
-	TopMessage            int
-	TopMessageDate        int
-	ReadInboxMaxID        int
-	ReadOutboxMaxID       int
-	UnreadCount           int
-	UnreadMentions        int
-	UnreadReactions       int
-	TTLPeriod             int
-	ThemeEmoticon         string
-	HasScheduled          bool
-	Pinned                bool
-	PinnedOrder           int
-	UnreadMark            bool
-	ViewForumAsMessages   bool
-	PeerSettingsBarHidden bool
+	Peer           Peer
+	ChannelLeft    bool
+	FolderID       int
+	TopMessage     int
+	TopMessageDate int
+	// HistoryClearAnchorID/Date are internal owner-view projection metadata.
+	// They are not TL dialog fields; dialog response assembly uses them to
+	// materialize the matching messageActionHistoryClear top payload.
+	HistoryClearAnchorID   int
+	HistoryClearAnchorDate int
+	ReadInboxMaxID         int
+	ReadOutboxMaxID        int
+	UnreadCount            int
+	UnreadMentions         int
+	UnreadReactions        int
+	TTLPeriod              int
+	ThemeEmoticon          string
+	HasScheduled           bool
+	Pinned                 bool
+	PinnedOrder            int
+	UnreadMark             bool
+	ViewForumAsMessages    bool
+	PeerSettingsBarHidden  bool
 	// Pts 是 channel peer 当前 channel pts；客户端用 dialog.pts 初始化本地
 	// channel 序列并决定 getChannelDifference 起点，channel dialog 必填。
 	Pts   int
@@ -101,19 +109,42 @@ type DialogDraftWebPage struct {
 	Optional        bool
 }
 
+type SuggestedPostPriceKind string
+
+const (
+	SuggestedPostPriceStars SuggestedPostPriceKind = "stars"
+	SuggestedPostPriceTON   SuggestedPostPriceKind = "ton"
+)
+
+// SuggestedPostPrice is either a decimal Stars amount or a nanotons amount.
+type SuggestedPostPrice struct {
+	Kind   SuggestedPostPriceKind
+	Amount int64
+	Nanos  int
+}
+
+// SuggestedPost is the domain-only snapshot shared by a monoforum message and its cloud draft.
+type SuggestedPost struct {
+	Accepted     bool
+	Rejected     bool
+	Price        *SuggestedPostPrice
+	ScheduleDate int
+}
+
 // DialogDraft is a cloud draft for one peer/topic, expressed only in domain types.
 type DialogDraft struct {
-	Peer         Peer
-	TopMessageID int
-	Date         int
-	NoWebpage    bool
-	InvertMedia  bool
-	Message      string
-	Entities     []MessageEntity
-	ReplyTo      *MessageReply
-	WebPage      *DialogDraftWebPage
-	Effect       int64
-	RichMessage  *MessageRichMessage
+	Peer          Peer
+	TopMessageID  int
+	Date          int
+	NoWebpage     bool
+	InvertMedia   bool
+	Message       string
+	Entities      []MessageEntity
+	ReplyTo       *MessageReply
+	WebPage       *DialogDraftWebPage
+	Effect        int64
+	SuggestedPost *SuggestedPost
+	RichMessage   *MessageRichMessage
 }
 
 // Empty reports whether this draft should clear the cloud draft slot.
@@ -126,6 +157,7 @@ func (d DialogDraft) Empty() bool {
 		(d.ReplyTo == nil || replyOnlyTopic) &&
 		d.WebPage == nil &&
 		d.Effect == 0 &&
+		d.SuggestedPost == nil &&
 		d.RichMessage.IsZero()
 }
 
@@ -151,6 +183,7 @@ type DialogList struct {
 	ChannelMessages []ChannelMessage
 	Users           []User
 	Channels        []Channel
+	Communities     []CommunityView
 	State           UpdateState
 	Hash            int64
 	Count           int

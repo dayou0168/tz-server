@@ -34,6 +34,14 @@ func cloneChannelMessage(in domain.ChannelMessage) domain.ChannelMessage {
 	in.Discussion = cloneChannelDiscussionRef(in.Discussion)
 	in.Replies = cloneChannelMessageReplies(in.Replies)
 	in.Reactions = cloneChannelMessageReactionsPtr(in.Reactions)
+	if in.SuggestedPost != nil {
+		suggested := *in.SuggestedPost
+		if suggested.Price != nil {
+			price := *suggested.Price
+			suggested.Price = &price
+		}
+		in.SuggestedPost = &suggested
+	}
 	if in.SendAs != nil {
 		p := *in.SendAs
 		in.SendAs = &p
@@ -68,6 +76,10 @@ func cloneChannelMessageAction(in *domain.ChannelMessageAction) *domain.ChannelM
 			g.Sticker = &sticker
 		}
 		out.StarGift = &g
+	}
+	if in.SuggestedPostPrice != nil {
+		price := *in.SuggestedPostPrice
+		out.SuggestedPostPrice = &price
 	}
 	out.Wallpaper = domain.CloneWallpaperPtr(in.Wallpaper)
 	out.Photo = domain.ClonePhotoPtr(in.Photo)

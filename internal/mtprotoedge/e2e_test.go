@@ -76,8 +76,13 @@ func TestTelegramClientEndToEnd(t *testing.T) {
 		if cfg.ThisDC != dc {
 			t.Errorf("config.ThisDC = %d, want %d", cfg.ThisDC, dc)
 		}
-		if len(cfg.DCOptions) != 1 || cfg.DCOptions[0].ID != dc || cfg.DCOptions[0].IPAddress != tcpAddr.IP.String() || cfg.DCOptions[0].Port != tcpAddr.Port {
-			t.Errorf("config.DCOptions = %+v, want internal DC%d %s:%d", cfg.DCOptions, dc, tcpAddr.IP.String(), tcpAddr.Port)
+		if len(cfg.DCOptions) != 1 {
+			t.Errorf("config.DCOptions = %+v, want one reconnect route", cfg.DCOptions)
+		} else {
+			option := cfg.DCOptions[0]
+			if option.ID != dc || option.IPAddress != tcpAddr.IP.String() || option.Port != tcpAddr.Port {
+				t.Errorf("config.DCOptions[0] = %+v, want dc=%d at %s", option, dc, tcpAddr)
+			}
 		}
 		return nil
 	}); err != nil {

@@ -80,7 +80,7 @@ sudo deploy/compose/scripts/prepare-host.sh \
 如果 seed archive 不在仓库默认位置，可显式传入：
 
 ```bash
---seed-archive /root/tz-install/gramsrv-official-seed-1.0.5.tar.gz
+--seed-archive /root/tz-install/gramsrv-official-seed-1.0.6.tar.gz
 ```
 
 检查配置，但不要公开输出其中的 secret：
@@ -94,7 +94,7 @@ sudo chmod 0600 deploy/compose/.env
 
 ## 5. 拉取镜像并启动
 
-镜像由 GitHub Actions 构建并发布到 `ghcr.io/dayou0168/tz-server`，生产服务器不编译源码。正式环境使用版本标签 `1.0.5`（全容器）或 `core-1.0.5`（外置依赖核心镜像）：
+镜像由 GitHub Actions 构建并发布到 `ghcr.io/dayou0168/tz-server`，生产服务器不编译源码。正式环境使用版本标签 `1.0.6`（全容器）或 `core-1.0.6`（外置依赖核心镜像）：
 
 ```env
 TZ_IMAGE_REF=ghcr.io/dayou0168/tz-server:<已验收版本或 sha-tag>

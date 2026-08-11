@@ -130,8 +130,8 @@ export function GroupMessagesPage({ navigate }: { navigate: Navigate }) {
       </div>
 
       <div className="table-wrap">
-        <table className="data-table message-record-table group-message-record-table">
-          <thead><tr><th className="selection-column"><span className="sr-only">选择</span></th><th>{t("common.messageId")}</th><th>{t("common.time")}</th><th>{t("common.sender")}</th><th>昵称</th><th>Username</th><th>From Peer</th><th>PTS</th><th>{t("common.views")}</th><th>{t("common.status")}</th><th>{t("messages.body")}</th><th></th></tr></thead>
+		<table className="data-table message-record-table group-message-record-table">
+		  <thead><tr><th className="selection-column"><span className="sr-only">选择</span></th><th>{t("common.messageId")}</th><th>{t("common.time")}</th><th>{t("common.sender")}</th><th>昵称</th><th>Username</th><th>From Peer</th><th>PTS</th><th>{t("common.views")}</th><th>{t("common.status")}</th><th>{t("messages.body")}</th><th></th></tr></thead>
           <tbody>
             {rows.map((row) => (
               <tr key={`${row.ChannelID}-${row.ID}`} className={selected.has(row.ID) ? "selected-row" : ""}>

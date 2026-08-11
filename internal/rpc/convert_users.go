@@ -9,6 +9,10 @@ import (
 
 // tgSelfUser 把 domain.User 转为 self 标记的 tg.User（optional 字段由 Encode 自动 SetFlags）。
 func tgSelfUser(u domain.User) *tg.User {
+	u = officialSystemUserPresentation(u)
+	if u.Deleted {
+		return &tg.User{ID: u.ID, Deleted: true}
+	}
 	out := &tg.User{
 		ID:            u.ID,
 		AccessHash:    u.AccessHash,
@@ -18,15 +22,20 @@ func tgSelfUser(u domain.User) *tg.User {
 		Phone:         u.Phone,
 		Self:          true,
 		Verified:      u.Verified,
+		Scam:          u.Scam,
+		Fake:          u.Fake,
 		Support:       u.Support,
 		Contact:       u.Contact,
 		MutualContact: u.Mutual,
 		CloseFriend:   u.CloseFriend,
-		Usernames:     tgUsernames(u.Username),
 	}
 	applyTgUserBotFields(out, u)
 	applyTgUserPremiumFields(out, u)
 	applyTgUserColorFields(out, u)
+	applyTgUserRestrictionFields(out, u)
+	if u.LinkedCommunityID != 0 {
+		out.SetLinkedCommunityID(u.LinkedCommunityID)
+	}
 	if photo := tgUserProfilePhoto(u); photo != nil {
 		out.Photo = photo
 	}
@@ -34,6 +43,10 @@ func tgSelfUser(u domain.User) *tg.User {
 }
 
 func tgUser(u domain.User) *tg.User {
+	u = officialSystemUserPresentation(u)
+	if u.Deleted {
+		return &tg.User{ID: u.ID, Deleted: true}
+	}
 	out := &tg.User{
 		ID:            u.ID,
 		AccessHash:    u.AccessHash,
@@ -42,19 +55,62 @@ func tgUser(u domain.User) *tg.User {
 		Username:      u.Username,
 		Phone:         u.Phone,
 		Verified:      u.Verified,
+		Scam:          u.Scam,
+		Fake:          u.Fake,
 		Support:       u.Support,
 		Contact:       u.Contact,
 		MutualContact: u.Mutual,
 		CloseFriend:   u.CloseFriend,
-		Usernames:     tgUsernames(u.Username),
 	}
 	applyTgUserBotFields(out, u)
 	applyTgUserPremiumFields(out, u)
 	applyTgUserColorFields(out, u)
+	applyTgUserRestrictionFields(out, u)
+	if u.LinkedCommunityID != 0 {
+		out.SetLinkedCommunityID(u.LinkedCommunityID)
+	}
 	if photo := tgUserProfilePhoto(u); photo != nil {
 		out.Photo = photo
 	}
 	return out
+}
+
+// officialSystemUserPresentation keeps the durable reserved identity stable
+// while projecting the deployment brand from configuration. Older databases
+// may still contain "Telesrv" in users.first_name; without this boundary
+// normalization clients alternate between the database row and the synthetic
+// system-user snapshot as caches are refreshed.
+func officialSystemUserPresentation(u domain.User) domain.User {
+	if u.ID != domain.OfficialSystemUserID {
+		return u
+	}
+	official := domain.OfficialSystemUser()
+	u.FirstName = official.FirstName
+	u.LastName = official.LastName
+	u.Username = official.Username
+	return u
+}
+
+func applyTgUserRestrictionFields(out *tg.User, u domain.User) {
+	if out == nil || len(u.RestrictionReasons) == 0 {
+		return
+	}
+	reasons := make([]tg.RestrictionReason, 0, len(u.RestrictionReasons))
+	for _, reason := range u.RestrictionReasons {
+		if reason.Platform == "" || reason.Reason == "" || reason.Text == "" {
+			continue
+		}
+		reasons = append(reasons, tg.RestrictionReason{
+			Platform: reason.Platform,
+			Reason:   reason.Reason,
+			Text:     reason.Text,
+		})
+	}
+	if len(reasons) == 0 {
+		return
+	}
+	out.Restricted = true
+	out.SetRestrictionReason(reasons)
 }
 
 // applyTgUserPremiumFields 由到期时间即时派生 premium flag（bit28，独立位）与
@@ -79,9 +135,35 @@ func tgUserEmojiStatus(u domain.User, now int64) tg.EmojiStatusClass {
 	if !u.EmojiStatusActiveAt(now) {
 		return &tg.EmojiStatusEmpty{}
 	}
-	status := &tg.EmojiStatus{DocumentID: u.EmojiStatusDocumentID}
-	if u.EmojiStatusUntil > 0 {
-		status.SetUntil(u.EmojiStatusUntil)
+	return tgUserEmojiStatusValue(u.EmojiStatus())
+}
+
+// tgUserEmojiStatusValue converts an already validated absolute snapshot. It
+// is shared by inline user projections and durable updateUserEmojiStatus.
+func tgUserEmojiStatusValue(value domain.UserEmojiStatus) tg.EmojiStatusClass {
+	if !value.Valid() || value.Empty() {
+		return &tg.EmojiStatusEmpty{}
+	}
+	if collectible := value.Collectible; !collectible.Empty() {
+		status := &tg.EmojiStatusCollectible{
+			CollectibleID:     collectible.CollectibleID,
+			DocumentID:        collectible.DocumentID,
+			Title:             collectible.Title,
+			Slug:              collectible.Slug,
+			PatternDocumentID: collectible.PatternDocumentID,
+			CenterColor:       collectible.CenterColor,
+			EdgeColor:         collectible.EdgeColor,
+			PatternColor:      collectible.PatternColor,
+			TextColor:         collectible.TextColor,
+		}
+		if value.Until > 0 {
+			status.SetUntil(value.Until)
+		}
+		return status
+	}
+	status := &tg.EmojiStatus{DocumentID: value.DocumentID}
+	if value.Until > 0 {
+		status.SetUntil(value.Until)
 	}
 	return status
 }
@@ -174,11 +256,53 @@ func tgUserStatus(status domain.UserStatus) tg.UserStatusClass {
 	return &tg.UserStatusRecently{}
 }
 
+// tgUsernames builds the vector carried by updateUserName. Ordinary user/channel
+// constructors keep using their scalar username until at least one collectible
+// is associated with the peer.
 func tgUsernames(username string) []tg.Username {
 	if username == "" {
 		return nil
 	}
 	return []tg.Username{{Editable: true, Active: true, Username: username}}
+}
+
+// tgUsernamesFromRegistry is the single builder of the full username#b4073647
+// vector in stored order (see domain.SortUsernames), with editable/active taken
+// from the registry row rather than assumed.
+//
+// It degrades to tgUsernames(fallback) whenever the registry contributed nothing
+// usable, which is what keeps a missing/failing registry service byte-identical
+// to the pre-collectible wire shape.
+func tgUsernamesFromRegistry(list []domain.Username, fallback string) []tg.Username {
+	if len(list) == 0 {
+		return tgUsernames(fallback)
+	}
+	sorted := domain.SortUsernames(list)
+	out := make([]tg.Username, 0, len(sorted))
+	for _, item := range sorted {
+		name := domain.NormalizeUsername(item.Username)
+		if name == "" {
+			continue
+		}
+		out = append(out, tg.Username{
+			Editable: item.Editable,
+			Active:   item.Active,
+			Username: name,
+		})
+	}
+	if len(out) == 0 {
+		return tgUsernames(fallback)
+	}
+	return out
+}
+
+func hasCollectibleUsername(list []domain.Username) bool {
+	for _, item := range list {
+		if item.Collectible() {
+			return true
+		}
+	}
+	return false
 }
 
 func tgContacts(list domain.ContactList) tg.ContactsContactsClass {

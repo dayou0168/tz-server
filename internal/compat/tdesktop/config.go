@@ -1,6 +1,7 @@
 package tdesktop
 
 import (
+	"net/netip"
 	"time"
 
 	"github.com/iamxvbaba/td/tg"
@@ -12,7 +13,16 @@ import (
 //
 // 字段值取 Telegram 常见默认；TDesktop 联调阶段按客户端实际需要微调
 // （记录于 docs/compatibility-matrix.md）。
-func BuildConfig(dc int, ip string, port int, now time.Time, publicBaseURL string) *tg.Config {
+func BuildConfig(dc int, ip string, port int, now time.Time, publicBaseURL, updateBaseURL string) *tg.Config {
+	// TELESRV_ADVERTISE_IP is validated during config loading. Parse again here
+	// only to derive the wire ipv6 flag and to render IPv4-mapped addresses in
+	// their canonical form. Keeping the advertised route in help.getConfig is a
+	// protocol invariant: clients replace or persist this list for reconnects.
+	addr, err := netip.ParseAddr(ip)
+	if err == nil {
+		addr = addr.Unmap()
+		ip = addr.String()
+	}
 	meURLPrefix := links.NormalizeBaseURL(publicBaseURL) + "/"
 	config := &tg.Config{
 		Date:     int(now.Unix()),
@@ -24,6 +34,7 @@ func BuildConfig(dc int, ip string, port int, now time.Time, publicBaseURL strin
 		// TDesktop 保留旧缓存并导致新 workdir/迁移场景无法稳定收敛到内部 DC。
 		// static 阻止代理配置替换该入口，this_port_only 禁止客户端探测其它端口。
 		DCOptions: []tg.DCOption{{
+			Ipv6:        addr.Is6(),
 			ID:           dc,
 			IPAddress:    ip,
 			Port:         port,
@@ -60,16 +71,10 @@ func BuildConfig(dc int, ip string, port int, now time.Time, publicBaseURL strin
 		MessageLengthMax:     4096,
 		WebfileDCID:          dc,
 	}
+	config.SetGifSearchUsername("gif")
 	config.SetReactionsDefault(&tg.ReactionEmoji{Emoticon: DefaultReactionEmoticon})
-	return config
-}
-
-// NearestDC 构造 help.getNearestDc 返回值。
-func NearestDC(dc int) *tg.NearestDC {
-	return &tg.NearestDC{
-		// 默认国家=中国：DrKLO/TDesktop 登录页据此预选区号(+86)。
-		Country:   "CN",
-		ThisDC:    dc,
-		NearestDC: dc,
+	if updateBaseURL != "" {
+		config.SetAutoupdateURLPrefix(links.NormalizeBaseURL(updateBaseURL))
 	}
+	return config
 }

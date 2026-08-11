@@ -13,7 +13,10 @@ import (
 )
 
 // ErrNotAuthorized 表示当前 auth_key 尚未登录。
-var ErrNotAuthorized = errors.New("not authorized")
+var (
+	ErrNotAuthorized       = errors.New("not authorized")
+	ErrSystemUserImmutable = errors.New("system user identity is immutable")
+)
 
 // ProfilePhotoProvider 批量返回用户当前头像（用于把 PhotoID/DCID/Stripped 富化到 domain.User）。
 type ProfilePhotoProvider = userprojection.ProfilePhotoProvider
@@ -25,11 +28,17 @@ type Service struct {
 	contacts  store.ContactStore
 	photos    ProfilePhotoProvider
 	privacy   userprojection.PrivacyEvaluator
+	freezes   userprojection.AccountFreezeProvider
+	phones    store.CollectiblePhoneStore
 	projector *userprojection.Projector
 }
 
 type usernameAvailabilityStore interface {
 	CheckUsername(ctx context.Context, userID int64, username string) (bool, error)
+}
+
+type moderationFlagAudienceStore interface {
+	ModerationFlagAudience(ctx context.Context, userID int64, limit int) ([]int64, error)
 }
 
 // Option 调整用户服务可选依赖。
@@ -55,6 +64,16 @@ func WithPrivacyEvaluator(p userprojection.PrivacyEvaluator) Option {
 	return func(s *Service) { s.privacy = p }
 }
 
+func WithAccountFreezeProvider(p userprojection.AccountFreezeProvider) Option {
+	return func(s *Service) { s.freezes = p }
+}
+
+// WithCollectiblePhoneStore enables +888 identity aliases and their
+// viewer-specific phone projection without modifying the authentication phone.
+func WithCollectiblePhoneStore(p store.CollectiblePhoneStore) Option {
+	return func(s *Service) { s.phones = p }
+}
+
 const (
 	minUsernameLen      = 5
 	maxUsernameLen      = 32
@@ -77,6 +96,8 @@ func NewService(users store.UserStore, opts ...Option) *Service {
 		userprojection.WithContactStore(s.contacts),
 		userprojection.WithPhotoProvider(s.photos),
 		userprojection.WithPrivacyEvaluator(s.privacy),
+		userprojection.WithAccountFreezeProvider(s.freezes),
+		userprojection.WithCollectiblePhoneProvider(s.phones),
 	)
 	return s
 }
@@ -130,6 +151,14 @@ func (s *Service) AdminUser(ctx context.Context, userID int64) (domain.User, boo
 		return domain.User{}, false, nil
 	}
 	return s.loadBaseUserByID(ctx, userID)
+}
+
+// PrivacyBaseUsers returns viewer-independent bot/premium facts through the
+// shared base-user read model. Privacy uses this as a batched cold loader behind
+// its bounded process cache; no viewer projection is performed, avoiding a
+// privacy -> users -> privacy recursion.
+func (s *Service) PrivacyBaseUsers(ctx context.Context, userIDs []int64) ([]domain.User, error) {
+	return s.loadBaseUsersByIDs(ctx, userIDs)
 }
 
 // ByIDs 批量返回指定用户。调用方必须已登录；缺失用户不会出现在结果中。
@@ -274,6 +303,37 @@ func (s *Service) UpdateProfile(ctx context.Context, userID int64, update domain
 	return u, nil
 }
 
+// SetPhone force-sets the authoritative phone for the trusted admin path. It
+// remains a non-PTS profile mutation because updateUserPhone and updateUser
+// carry no pts/pts_count in every admitted exact layer.
+func (s *Service) SetPhone(ctx context.Context, userID int64, phone string) (domain.User, error) {
+	self, err := s.loadSelf(ctx, userID)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if self.Bot || domain.IsSystemUserID(self.ID) {
+		return domain.User{}, domain.ErrPhoneChangeForbidden
+	}
+	phone = domain.NormalizePhone(strings.TrimSpace(phone))
+	if !domain.ValidPhone(phone) {
+		return domain.User{}, domain.ErrPhoneNumberInvalid
+	}
+	if phone == self.Phone {
+		return s.projectOne(ctx, self.ID, self)
+	}
+	if existing, found, err := s.users.ByPhone(ctx, phone); err != nil {
+		return domain.User{}, err
+	} else if found && existing.ID != self.ID {
+		return domain.User{}, domain.ErrPhoneNumberOccupied
+	}
+	u, err := s.users.UpdatePhone(ctx, self.ID, phone)
+	if err != nil {
+		return domain.User{}, err
+	}
+	s.refreshCachedUsers(ctx, u)
+	return s.projectOne(ctx, self.ID, u)
+}
+
 // UpdateLastSeen records the latest visible account activity time.
 func (s *Service) UpdateLastSeen(ctx context.Context, userID int64, lastSeenAt int) error {
 	if userID == 0 {
@@ -341,6 +401,9 @@ func (s *Service) SetVerified(ctx context.Context, userID int64, verified bool) 
 	if userID == 0 {
 		return domain.User{}, ErrNotAuthorized
 	}
+	if domain.IsSystemUserID(userID) && !verified {
+		return domain.User{}, ErrSystemUserImmutable
+	}
 	u, found, err := s.users.ByID(ctx, userID)
 	if err != nil {
 		return domain.User{}, err
@@ -352,6 +415,73 @@ func (s *Service) SetVerified(ctx context.Context, userID int64, verified bool) 
 		return u, nil
 	}
 	updated, err := s.users.SetVerified(ctx, userID, verified)
+	if err != nil {
+		return domain.User{}, err
+	}
+	s.refreshCachedUsers(ctx, updated)
+	return updated, nil
+}
+
+// SetScamFake 设置/取消用户的 scam 与 fake 标记（bot 复用同一路径）。scam/fake
+// 是账号基础事实，所有 user 投影统一消费；写后刷新基础缓存以便投影即时可见。
+func (s *Service) SetScamFake(ctx context.Context, userID int64, scam, fake bool) (domain.User, error) {
+	if userID == 0 {
+		return domain.User{}, ErrNotAuthorized
+	}
+	if scam && fake {
+		return domain.User{}, domain.ErrPeerModerationFlagsInvalid
+	}
+	u, found, err := s.users.ByID(ctx, userID)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if !found {
+		return domain.User{}, domain.ErrUserNotFound
+	}
+	if u.Scam == scam && u.Fake == fake {
+		return u, nil
+	}
+	updated, err := s.users.SetScamFake(ctx, userID, scam, fake)
+	if err != nil {
+		return domain.User{}, err
+	}
+	s.refreshCachedUsers(ctx, updated)
+	return updated, nil
+}
+
+// ModerationFlagAudience returns the bounded set of existing viewers that may
+// need an immediate updateUser after SCAM/FAKE changes. This is an online
+// accelerator only: it does not allocate PTS or create durable update events.
+func (s *Service) ModerationFlagAudience(ctx context.Context, userID int64, limit int) ([]int64, error) {
+	if userID == 0 {
+		return nil, ErrNotAuthorized
+	}
+	if limit <= 0 || limit > 4096 {
+		limit = 4096
+	}
+	audience, ok := s.users.(moderationFlagAudienceStore)
+	if !ok {
+		return []int64{userID}, nil
+	}
+	return audience.ModerationFlagAudience(ctx, userID, limit)
+}
+
+// SetSupport 设置/取消用户的 support 标记（官方客服账号）。写后刷新基础缓存。
+func (s *Service) SetSupport(ctx context.Context, userID int64, support bool) (domain.User, error) {
+	if userID == 0 {
+		return domain.User{}, ErrNotAuthorized
+	}
+	u, found, err := s.users.ByID(ctx, userID)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if !found {
+		return domain.User{}, domain.ErrUserNotFound
+	}
+	if u.Support == support {
+		return u, nil
+	}
+	updated, err := s.users.SetSupport(ctx, userID, support)
 	if err != nil {
 		return domain.User{}, err
 	}
@@ -375,22 +505,65 @@ func (s *Service) SweepExpiredPremium(ctx context.Context, now int64, limit int)
 	return users, nil
 }
 
-// UpdateEmojiStatus 更新当前用户 emoji status（premium 专属；documentID=0 清除）。
+// UpdateEmojiStatus 更新当前用户 emoji status（premium 专属；零值清除）。
 // 清除不要求会员（到期降级后客户端仍可显式清掉残留状态）。
-func (s *Service) UpdateEmojiStatus(ctx context.Context, userID int64, documentID int64, until int) (domain.User, error) {
-	self, err := s.loadSelf(ctx, userID)
+func (s *Service) UpdateEmojiStatus(ctx context.Context, userID int64, status domain.UserEmojiStatus) (domain.User, error) {
+	self, err := s.validateEmojiStatusUpdate(ctx, userID, status)
 	if err != nil {
 		return domain.User{}, err
 	}
-	if documentID != 0 && !self.PremiumActiveAt(time.Now().Unix()) {
-		return domain.User{}, domain.ErrPremiumRequired
-	}
-	u, err := s.users.UpdateEmojiStatus(ctx, self.ID, documentID, until)
+	u, err := s.users.UpdateEmojiStatus(ctx, self.ID, status)
 	if err != nil {
 		return domain.User{}, err
 	}
 	s.refreshCachedUsers(ctx, u)
 	return u, nil
+}
+
+// UpdateEmojiStatusWithEvent uses the store's aggregate transaction when it
+// is available. The bool reports whether the returned event was durably
+// appended with dispatch; lightweight memory/test wiring falls back to the
+// ordinary state write and lets the RPC's Updates service append the event.
+func (s *Service) UpdateEmojiStatusWithEvent(ctx context.Context, userID int64, status domain.UserEmojiStatus, date int, excludeAuthKeyID [8]byte, excludeSessionID int64) (domain.User, domain.UpdateEvent, bool, error) {
+	self, err := s.validateEmojiStatusUpdate(ctx, userID, status)
+	if err != nil {
+		return domain.User{}, domain.UpdateEvent{}, false, err
+	}
+	writer, ok := s.users.(store.UserEmojiStatusEventStore)
+	if !ok {
+		u, err := s.users.UpdateEmojiStatus(ctx, self.ID, status)
+		if err == nil {
+			s.refreshCachedUsers(ctx, u)
+		}
+		return u, domain.UpdateEvent{}, false, err
+	}
+	event := domain.UpdateEvent{
+		Type:        domain.UpdateEventUserEmojiStatus,
+		Peer:        domain.Peer{Type: domain.PeerTypeUser, ID: self.ID},
+		EmojiStatus: status,
+		Date:        date,
+		PtsCount:    1,
+	}
+	u, event, err := writer.UpdateEmojiStatusWithEvent(ctx, self.ID, status, event, excludeAuthKeyID, excludeSessionID)
+	if err != nil {
+		return domain.User{}, domain.UpdateEvent{}, false, err
+	}
+	s.refreshCachedUsers(ctx, u)
+	return u, event, true, nil
+}
+
+func (s *Service) validateEmojiStatusUpdate(ctx context.Context, userID int64, status domain.UserEmojiStatus) (domain.User, error) {
+	self, err := s.loadSelf(ctx, userID)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if !status.Valid() {
+		return domain.User{}, domain.ErrStarGiftCollectibleInvalid
+	}
+	if !status.Empty() && !self.PremiumActiveAt(time.Now().Unix()) {
+		return domain.User{}, domain.ErrPremiumRequired
+	}
+	return self, nil
 }
 
 // UpdateBirthday 设置/清除用户生日（account.updateBirthday）。零值 Birthday 表示清除。
@@ -449,7 +622,12 @@ func (s *Service) ResolveUsername(ctx context.Context, currentUserID int64, user
 		return domain.User{}, false, err
 	}
 	username = normalizeUsername(username)
-	if !validUsername(username) {
+	_, reservedSystemUsername := domain.SystemUserByUsername(username)
+	// Resolution covers both the editable username slot (5..32) and
+	// Fragment-style collectible usernames (4..32). Keep the stricter
+	// validUsername check on create/update paths; only lookup accepts the
+	// collectible lower bound.
+	if !reservedSystemUsername && !domain.ValidCollectibleUsername(username) {
 		return domain.User{}, false, domain.ErrUsernameInvalid
 	}
 	u, found, err := s.users.ByUsername(ctx, username)
@@ -464,7 +642,9 @@ func (s *Service) ResolveUsername(ctx context.Context, currentUserID int64, user
 	return u, true, nil
 }
 
-// ResolvePhone 解析手机号到用户；当前阶段默认允许手机号深链解析，隐私规则后续接 account privacy。
+// ResolvePhone resolves a phone number only when the target's AddedByPhone
+// privacy allows the current viewer. The evaluator is backed by owner-level
+// privacy/contact snapshots in production, so this adds no per-rule SQL query.
 func (s *Service) ResolvePhone(ctx context.Context, currentUserID int64, phone string) (domain.User, bool, error) {
 	if _, err := s.loadSelf(ctx, currentUserID); err != nil {
 		return domain.User{}, false, err
@@ -474,10 +654,45 @@ func (s *Service) ResolvePhone(ctx context.Context, currentUserID int64, phone s
 		return domain.User{}, false, domain.ErrPhoneNotOccupied
 	}
 	u, found, err := s.users.ByPhone(ctx, phone)
+	collectibleExclusive := false
+	if err != nil {
+		return u, false, err
+	}
+	if !found && s.phones != nil && domain.ValidCollectiblePhone(phone) {
+		asset, assetErr := s.phones.CollectiblePhone(ctx, phone)
+		if assetErr == nil && asset.Owned() {
+			u, found, err = s.loadBaseUserByID(ctx, asset.OwnerUserID)
+			collectibleExclusive = asset.AlwaysVisible()
+		} else if assetErr != nil && !errors.Is(assetErr, domain.ErrCollectiblePhoneNotFound) {
+			return domain.User{}, false, assetErr
+		}
+	}
 	if err != nil || !found {
 		return u, found, err
 	}
 	s.putCachedUsers(ctx, u)
+	if s.privacy != nil && u.ID != currentUserID && !collectibleExclusive {
+		allowed := false
+		var err error
+		if batch, ok := s.privacy.(userprojection.BatchPrivacyEvaluator); ok {
+			visibility, batchErr := batch.CanSeeBatch(
+				ctx,
+				[]int64{u.ID},
+				currentUserID,
+				[]domain.PrivacyKey{domain.PrivacyKeyAddedByPhone},
+			)
+			err = batchErr
+			allowed = visibility[u.ID][domain.PrivacyKeyAddedByPhone]
+		} else {
+			allowed, err = s.privacy.CanSee(ctx, u.ID, currentUserID, domain.PrivacyKeyAddedByPhone)
+		}
+		if err != nil {
+			return domain.User{}, false, err
+		}
+		if !allowed {
+			return domain.User{}, false, domain.ErrPhoneNotOccupied
+		}
+	}
 	u, err = s.projectOne(ctx, currentUserID, u)
 	if err != nil {
 		return domain.User{}, false, err
@@ -513,7 +728,7 @@ func (s *Service) loadBaseUsersByIDs(ctx context.Context, userIDs []int64) ([]do
 	if s.cache != nil {
 		if cached, err := s.cache.GetByIDs(ctx, ids); err == nil && len(cached) > 0 {
 			for id, u := range cached {
-				if u.ID != 0 {
+				if u.ID != 0 && u.EmojiStatusCollectible.Empty() {
 					loaded[id] = u
 				}
 			}
@@ -561,7 +776,18 @@ func (s *Service) putCachedUsers(ctx context.Context, users ...domain.User) {
 	if s.cache == nil || len(users) == 0 {
 		return
 	}
-	_ = s.cache.PutMany(ctx, users)
+	cacheable := make([]domain.User, 0, len(users))
+	for _, user := range users {
+		// Collectible ownership may change inside the star-gift aggregate. Keep
+		// these uncommon users on the authoritative store path so the database
+		// lifecycle trigger can never be masked by a stale base-user cache entry.
+		if user.ID != 0 && user.EmojiStatusCollectible.Empty() {
+			cacheable = append(cacheable, user)
+		}
+	}
+	if len(cacheable) > 0 {
+		_ = s.cache.PutMany(ctx, cacheable)
+	}
 }
 
 func (s *Service) dropCachedUsers(ctx context.Context, userIDs ...int64) {
@@ -569,6 +795,15 @@ func (s *Service) dropCachedUsers(ctx context.Context, userIDs ...int64) {
 		return
 	}
 	_ = s.cache.Delete(ctx, userIDs)
+}
+
+// InvalidateUsers drops viewer-independent user snapshots after an aggregate
+// transaction updates users without passing through this service.
+func (s *Service) InvalidateUsers(ctx context.Context, userIDs ...int64) {
+	if s == nil {
+		return
+	}
+	s.dropCachedUsers(ctx, userIDs...)
 }
 
 func uniqueUserIDs(ids []int64, limit int) []int64 {

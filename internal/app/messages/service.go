@@ -16,6 +16,8 @@ type Service struct {
 	contacts     store.ContactStore
 	photos       userprojection.ProfilePhotoProvider
 	privacy      userprojection.PrivacyEvaluator
+	freezes      userprojection.AccountFreezeProvider
+	phones       userprojection.CollectiblePhoneProvider
 	versions     store.ReadModelVersionStore
 	projector    *userprojection.Projector
 	botResponder BotResponder
@@ -36,7 +38,7 @@ type BotResponder interface {
 	// HandlesBot 报告 botUserID 是否为该 responder 负责的内置 bot。
 	HandlesBot(botUserID int64) bool
 	// OnPrivateMessage 处理一条投递给内置 bot 的消息；msg 为 bot 视角收件 box 行。
-	OnPrivateMessage(ctx context.Context, botUserID int64, msg domain.Message)
+	OnPrivateMessage(ctx context.Context, botUserID int64, msg domain.Message, session domain.ClientSessionMetadata)
 }
 
 // Option adjusts optional message service dependencies.
@@ -55,6 +57,14 @@ func WithPhotoProvider(p userprojection.ProfilePhotoProvider) Option {
 // WithPrivacyEvaluator enables viewer-specific privacy projection for message users.
 func WithPrivacyEvaluator(p userprojection.PrivacyEvaluator) Option {
 	return func(s *Service) { s.privacy = p }
+}
+
+func WithAccountFreezeProvider(p userprojection.AccountFreezeProvider) Option {
+	return func(s *Service) { s.freezes = p }
+}
+
+func WithCollectiblePhoneProvider(p userprojection.CollectiblePhoneProvider) Option {
+	return func(s *Service) { s.phones = p }
 }
 
 // WithBotResponder 启用服务端内置 bot（BotFather）对私聊消息的自动应答。
@@ -85,6 +95,8 @@ func NewService(messages store.MessageStore, dialogs store.DialogStore, opts ...
 		userprojection.WithContactStore(s.contacts),
 		userprojection.WithPhotoProvider(s.photos),
 		userprojection.WithPrivacyEvaluator(s.privacy),
+		userprojection.WithAccountFreezeProvider(s.freezes),
+		userprojection.WithCollectiblePhoneProvider(s.phones),
 	)
 	return s
 }
@@ -99,6 +111,9 @@ func (s *Service) SendPrivateText(ctx context.Context, userID int64, req domain.
 	}
 	if req.SenderUserID != userID {
 		return domain.SendPrivateTextResult{}, domain.ErrAuthenticatedScopeInvalid
+	}
+	if err := domain.ValidateReplyMarkup(req.ReplyMarkup); err != nil {
+		return domain.SendPrivateTextResult{}, err
 	}
 	if req.RandomID != 0 && !req.IdempotencyPreflighted {
 		fingerprint, err := store.PrivateSendFingerprint(req)
@@ -131,7 +146,7 @@ func (s *Service) SendPrivateText(ctx context.Context, userID int64, req domain.
 	// 兜错，不回传失败。bot 自己发出的消息不触发（SenderUserID 不会是内置 bot
 	// 的对话对象集合里关心的方向——hook 只看收件人）。
 	if err == nil && !res.Duplicate && req.BusinessAutomationKind == "" && s.botResponder != nil && s.botResponder.HandlesBot(req.RecipientUserID) {
-		s.botResponder.OnPrivateMessage(ctx, req.RecipientUserID, res.RecipientMessage)
+		s.botResponder.OnPrivateMessage(ctx, req.RecipientUserID, res.RecipientMessage, req.OriginClientSession)
 	}
 	return res, err
 }
@@ -213,6 +228,42 @@ func (s *Service) SetChatTheme(ctx context.Context, userID int64, req domain.Set
 	return out, nil
 }
 
+// GetPrivateNoForwards returns the canonical content-protection state for one
+// ordinary private chat.
+func (s *Service) GetPrivateNoForwards(ctx context.Context, userID, peerUserID int64) (domain.PrivateNoForwardsState, error) {
+	if s == nil || s.messages == nil || userID == 0 || peerUserID == 0 || userID == peerUserID {
+		return domain.PrivateNoForwardsState{}, domain.ErrMessageIDInvalid
+	}
+	backend, ok := s.messages.(store.PrivateNoForwardsStore)
+	if !ok {
+		return domain.PrivateNoForwardsState{}, nil
+	}
+	return backend.GetPrivateNoForwards(ctx, userID, peerUserID)
+}
+
+// TogglePrivateNoForwards atomically mutates the pair state and appends the
+// corresponding service message when the official state machine requires one.
+func (s *Service) TogglePrivateNoForwards(ctx context.Context, userID int64, req domain.TogglePrivateNoForwardsRequest) (domain.TogglePrivateNoForwardsResult, error) {
+	if s == nil || s.messages == nil || userID == 0 {
+		return domain.TogglePrivateNoForwardsResult{}, domain.ErrMessageIDInvalid
+	}
+	if req.ActorUserID == 0 {
+		req.ActorUserID = userID
+	}
+	if req.ActorUserID != userID || req.PeerUserID == 0 || req.PeerUserID == userID ||
+		req.RequestMsgID < 0 || req.RequestMsgID > domain.MaxMessageBoxID {
+		return domain.TogglePrivateNoForwardsResult{}, domain.ErrMessageIDInvalid
+	}
+	if err := s.ensureCanSend(ctx, userID); err != nil {
+		return domain.TogglePrivateNoForwardsResult{}, err
+	}
+	backend, ok := s.messages.(store.PrivateNoForwardsStore)
+	if !ok {
+		return domain.TogglePrivateNoForwardsResult{}, domain.ErrMessageIDInvalid
+	}
+	return backend.TogglePrivateNoForwards(ctx, req)
+}
+
 func chatThemeServiceMedia(emoticon string) *domain.MessageMedia {
 	return &domain.MessageMedia{
 		Kind: domain.MessageMediaKindService,
@@ -261,6 +312,32 @@ func (s *Service) GetMessages(ctx context.Context, userID int64, ids []int) (dom
 		return domain.MessageList{}, err
 	}
 	return s.projectMessageUsers(ctx, userID, list)
+}
+
+type messageByUIDStore interface {
+	GetByUID(ctx context.Context, userID, uid int64) (domain.Message, bool, error)
+}
+
+// GetMessageByUID translates a shared private message id into one owner's exact box row.
+// It is intentionally an optional capability so lightweight MessageStore test doubles that
+// never exercise callback translation do not need a meaningless implementation.
+func (s *Service) GetMessageByUID(ctx context.Context, userID, uid int64) (domain.Message, bool, error) {
+	if s == nil || userID == 0 || uid == 0 {
+		return domain.Message{}, false, nil
+	}
+	provider, ok := s.messages.(messageByUIDStore)
+	if !ok {
+		return domain.Message{}, false, nil
+	}
+	msg, found, err := provider.GetByUID(ctx, userID, uid)
+	if err != nil || !found {
+		return domain.Message{}, found, err
+	}
+	list, err := s.projectMessageUsers(ctx, userID, domain.MessageList{Messages: []domain.Message{msg}})
+	if err != nil || len(list.Messages) != 1 {
+		return domain.Message{}, false, err
+	}
+	return list.Messages[0], true, nil
 }
 
 // GetHistory 返回当前账号某个 peer 的历史消息。
@@ -398,6 +475,31 @@ func (s *Service) GetMessageReactions(ctx context.Context, userID int64, req dom
 	return s.messages.GetMessageReactions(ctx, req)
 }
 
+// SavedReactionTags returns the global or one-sub-dialog Saved Messages tag list.
+func (s *Service) SavedReactionTags(ctx context.Context, userID int64, savedPeer domain.Peer, limit int) ([]domain.SavedReactionTag, error) {
+	if s == nil || s.messages == nil || userID == 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > domain.MaxSavedReactionTags {
+		limit = domain.MaxSavedReactionTags
+	}
+	return s.messages.ListSavedReactionTags(ctx, domain.SavedReactionTagsRequest{
+		UserID:    userID,
+		SavedPeer: savedPeer,
+		Limit:     limit,
+	})
+}
+
+// UpdateSavedReactionTag stores or removes the optional global title for one
+// tag that is currently assigned to at least one visible Saved Message.
+func (s *Service) UpdateSavedReactionTag(ctx context.Context, userID int64, tag domain.SavedReactionTag) error {
+	if s == nil || s.messages == nil || userID == 0 || !tag.Reaction.Valid() {
+		return domain.ErrReactionInvalid
+	}
+	tag.UserID = userID
+	return s.messages.UpsertSavedReactionTag(ctx, tag)
+}
+
 // EditMessage 编辑当前账号发出的私聊文本消息。
 func (s *Service) EditMessage(ctx context.Context, userID int64, req domain.EditMessageRequest) (domain.EditMessageResult, error) {
 	if s == nil || s.messages == nil || userID == 0 {
@@ -405,6 +507,11 @@ func (s *Service) EditMessage(ctx context.Context, userID int64, req domain.Edit
 	}
 	if req.OwnerUserID == 0 {
 		req.OwnerUserID = userID
+	}
+	if req.SetReplyMarkup {
+		if err := domain.ValidateReplyMarkup(req.ReplyMarkup); err != nil {
+			return domain.EditMessageResult{OwnerUserID: userID}, err
+		}
 	}
 	return s.messages.EditMessage(ctx, req)
 }

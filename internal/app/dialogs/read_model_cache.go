@@ -402,6 +402,7 @@ func cloneDialogMessages(in []domain.Message) []domain.Message {
 
 func cloneMessageForDialogCache(msg domain.Message) domain.Message {
 	msg.Entities = append([]domain.MessageEntity(nil), msg.Entities...)
+	msg.RichMessage = cloneRichMessage(msg.RichMessage)
 	if msg.ReplyTo != nil {
 		reply := *msg.ReplyTo
 		reply.QuoteEntities = append([]domain.MessageEntity(nil), msg.ReplyTo.QuoteEntities...)
@@ -424,6 +425,7 @@ func cloneDialogChannelMessages(in []domain.ChannelMessage) []domain.ChannelMess
 
 func cloneChannelMessageForDialogCache(msg domain.ChannelMessage) domain.ChannelMessage {
 	msg.Entities = append([]domain.MessageEntity(nil), msg.Entities...)
+	msg.RichMessage = cloneRichMessage(msg.RichMessage)
 	if msg.ReplyTo != nil {
 		reply := *msg.ReplyTo
 		reply.QuoteEntities = append([]domain.MessageEntity(nil), msg.ReplyTo.QuoteEntities...)
@@ -461,7 +463,14 @@ func cloneReplyMarkupForDialogCache(in *domain.MessageReplyMarkup) *domain.Messa
 	if in == nil {
 		return nil
 	}
-	out := &domain.MessageReplyMarkup{}
+	out := &domain.MessageReplyMarkup{
+		Type:        in.Type,
+		Resize:      in.Resize,
+		SingleUse:   in.SingleUse,
+		Selective:   in.Selective,
+		Persistent:  in.Persistent,
+		Placeholder: in.Placeholder,
+	}
 	if len(in.Inline) > 0 {
 		out.Inline = make([][]domain.MarkupButton, len(in.Inline))
 		for i, row := range in.Inline {
@@ -470,6 +479,12 @@ func cloneReplyMarkupForDialogCache(in *domain.MessageReplyMarkup) *domain.Messa
 				out.Inline[i][j] = button
 				out.Inline[i][j].Data = append([]byte(nil), button.Data...)
 			}
+		}
+	}
+	if len(in.Keyboard) > 0 {
+		out.Keyboard = make([][]domain.MarkupButton, len(in.Keyboard))
+		for i, row := range in.Keyboard {
+			out.Keyboard[i] = append([]domain.MarkupButton(nil), row...)
 		}
 	}
 	return out
@@ -486,6 +501,9 @@ func cloneDialogUsers(in []domain.User) []domain.User {
 func cloneDialogUser(in domain.User) domain.User {
 	if in.PhotoStripped != nil {
 		in.PhotoStripped = append([]byte(nil), in.PhotoStripped...)
+	}
+	if in.RestrictionReasons != nil {
+		in.RestrictionReasons = append([]domain.UserRestrictionReason(nil), in.RestrictionReasons...)
 	}
 	return in
 }

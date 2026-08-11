@@ -1,4 +1,4 @@
-import { CheckCircle2, CircleAlert, FileJson, Loader2, Play, X } from "lucide-react";
+import { Check, CheckCircle2, CircleAlert, Copy, FileJson, Loader2, Play, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -41,13 +41,15 @@ export function ActionButton({
   icon,
   compact = false,
   tone = "danger",
-  onDone,
-  previewPath,
-  executePath,
-  scope,
-  dangerNotice,
-  confirmationText,
-  disabled = false
+	onDone,
+	previewPath,
+	executePath,
+	scope,
+	dangerNotice,
+	confirmationText,
+	disabled = false,
+	onError,
+	secretField
 }: {
   label: string;
   path: string;
@@ -55,13 +57,21 @@ export function ActionButton({
   icon?: ReactNode;
   compact?: boolean;
   tone?: ActionTone;
-  onDone?: () => void;
-  previewPath?: string;
+  // disabled keeps a form from opening the confirm flow at all while its own
+  // validation is unhappy, so the operator fixes the field instead of reading a
+  // backend rejection.
+	disabled?: boolean;
+	onDone?: () => void;
+	previewPath?: string;
   executePath?: string;
   scope?: () => ActionScope;
   dangerNotice?: string;
-  confirmationText?: string;
-  disabled?: boolean;
+	confirmationText?: string;
+  // onError lets a page react to a failure the operator cannot fix by editing the
+  // form — an optimistic-locking 409, say — and replace the raw backend text with
+  // an explanation by returning it.
+  onError?: (error: unknown) => string | undefined;
+	secretField?: string;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -69,17 +79,19 @@ export function ActionButton({
   const [result, setResult] = useState<CommandResult | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [commandID, setCommandID] = useState("");
+	const [commandID, setCommandID] = useState("");
   const [confirmInput, setConfirmInput] = useState("");
   const [clock, setClock] = useState(Date.now());
-  const explicitFlow = Boolean(previewPath && executePath);
+	const explicitFlow = Boolean(previewPath && executePath);
+	const [secretCopied, setSecretCopied] = useState(false);
 
   function reset() {
     setReason("");
     setResult(null);
     setError("");
-    setCommandID(newCommandID());
-    setConfirmInput("");
+		setCommandID(newCommandID());
+		setConfirmInput("");
+		setSecretCopied(false);
   }
 
   async function run(confirm: boolean) {
@@ -113,13 +125,13 @@ export function ActionButton({
       if (confirm) {
         onDone?.();
       }
-    } catch (err) {
-      setError(actionErrorMessage(err));
+	} catch (err) {
+		setError(onError?.(err) || actionErrorMessage(err));
       if (err instanceof APIError && ["confirmation_stale", "confirmation_expired", "idempotency_conflict"].includes(err.code)) {
         setResult(null);
         setCommandID(newCommandID());
-        setConfirmInput("");
-      }
+			setConfirmInput("");
+		}
     } finally {
       setBusy(false);
     }
@@ -137,7 +149,7 @@ export function ActionButton({
       return { payload_error: errorMessage(err) };
     }
   }, [open, payload]);
-  const actionScope = useMemo(() => {
+	const actionScope = useMemo(() => {
     try {
       return scope?.() ?? null;
     } catch (err) {
@@ -149,8 +161,19 @@ export function ActionButton({
     if (!open || !previewExpiresAt) return;
     const delay = Math.max(0, Math.min(previewExpiresAt - Date.now() + 20, 2_147_000_000));
     const timer = window.setTimeout(() => setClock(Date.now()), delay);
-    return () => window.clearTimeout(timer);
-  }, [open, previewExpiresAt]);
+		return () => window.clearTimeout(timer);
+	}, [open, previewExpiresAt]);
+	const secretValue = secretField && result?.details && typeof result.details[secretField] === "string"
+    ? result.details[secretField] as string
+    : "";
+  const visibleDetails = secretValue && result?.details
+    ? Object.fromEntries(Object.entries(result.details).filter(([key]) => key !== secretField))
+    : result?.details;
+
+  async function copySecret() {
+    await navigator.clipboard.writeText(secretValue);
+		setSecretCopied(true);
+	}
 
   return (
     <>
@@ -216,7 +239,19 @@ export function ActionButton({
                   {typeof result.affected === "number" && <div className="result-line"><span>影响记录</span><strong>{result.affected}</strong></div>}
                   {result.confirmation_expires_at && <div className="result-line"><span>确认有效期</span><strong>{new Date(result.confirmation_expires_at).toLocaleString()}</strong></div>}
                   <div className="result-message">{result.message || result.error}</div>
-                  {result.details && <JsonBlock value={JSON.stringify(result.details, null, 2)} />}
+                  {secretValue && (
+                    <div className="secret-reveal">
+                      <div className="secret-reveal-label">{t("action.oneTimeSecret")}</div>
+                      <div className="secret-reveal-row">
+                        <code className="secret-reveal-value">{"•".repeat(Math.min(secretValue.length, 40))}</code>
+                        <button className="btn icon-text" type="button" onClick={() => void copySecret()}>
+                          {secretCopied ? <Check size={15} /> : <Copy size={15} />}
+                          {secretCopied ? t("common.copied") : t("common.copy")}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {visibleDetails && Object.keys(visibleDetails).length > 0 && <JsonBlock value={JSON.stringify(visibleDetails, null, 2)} />}
                 </div>
               )}
               {canConfirm && confirmationText && (

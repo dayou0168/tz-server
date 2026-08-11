@@ -91,6 +91,7 @@ func normalizeMemoryMessageIDs(ids []int) []int {
 
 func cloneMessage(msg domain.Message) domain.Message {
 	msg.Entities = append([]domain.MessageEntity(nil), msg.Entities...)
+	msg.Media = cloneRequestedPeerMedia(msg.Media)
 	msg.ReplyTo = cloneMessageReply(msg.ReplyTo)
 	msg.Forward = cloneMessageForward(msg.Forward)
 	msg.Reactions = cloneChannelMessageReactionsPtr(msg.Reactions)
@@ -99,13 +100,50 @@ func cloneMessage(msg domain.Message) domain.Message {
 	return msg
 }
 
-// cloneReplyMarkup 深拷 inline keyboard 快照：与 postgres 每盒独立 decode 对齐
+// cloneRequestedPeerMedia isolates the immutable disclosure snapshot carried by
+// messageActionRequestedPeer. Other media payloads retain their established
+// copy behavior; this helper only deep-copies the newly mutable peer/photo slices.
+func cloneRequestedPeerMedia(media *domain.MessageMedia) *domain.MessageMedia {
+	if media == nil {
+		return nil
+	}
+	clone := *media
+	if media.LivePhotoVideo != nil {
+		video := *media.LivePhotoVideo
+		video.FileReference = append([]byte(nil), media.LivePhotoVideo.FileReference...)
+		video.Attributes = append([]domain.DocumentAttribute(nil), media.LivePhotoVideo.Attributes...)
+		clone.LivePhotoVideo = &video
+	}
+	if media.ServiceAction == nil {
+		return &clone
+	}
+	action := *media.ServiceAction
+	if media.ServiceAction.NoForwards != nil {
+		noForwards := *media.ServiceAction.NoForwards
+		action.NoForwards = &noForwards
+	}
+	if media.ServiceAction.RequestedPeer == nil {
+		clone.ServiceAction = &action
+		return &clone
+	}
+	requested := *media.ServiceAction.RequestedPeer
+	requested.Peers = append([]domain.Peer(nil), requested.Peers...)
+	requested.Details = append([]domain.MessageRequestedPeerDetails(nil), requested.Details...)
+	for i := range requested.Details {
+		requested.Details[i].Photo = domain.ClonePhotoPtr(requested.Details[i].Photo)
+	}
+	action.RequestedPeer = &requested
+	clone.ServiceAction = &action
+	return &clone
+}
+
+// cloneReplyMarkup 深拷 reply markup 快照：与 postgres 每盒独立 decode 对齐
 // （双 store 行为一致），避免发送方/接收方两行共享底层 rows/Data 切片。
 func cloneReplyMarkup(m *domain.MessageReplyMarkup) *domain.MessageReplyMarkup {
 	if m == nil {
 		return nil
 	}
-	clone := domain.MessageReplyMarkup{}
+	clone := *m
 	if m.Inline != nil {
 		clone.Inline = make([][]domain.MarkupButton, len(m.Inline))
 		for i, row := range m.Inline {
@@ -117,10 +155,16 @@ func cloneReplyMarkup(m *domain.MessageReplyMarkup) *domain.MessageReplyMarkup {
 			clone.Inline[i] = cloneRow
 		}
 	}
+	if m.Keyboard != nil {
+		clone.Keyboard = make([][]domain.MarkupButton, len(m.Keyboard))
+		for i, row := range m.Keyboard {
+			clone.Keyboard[i] = append([]domain.MarkupButton(nil), row...)
+		}
+	}
 	return &clone
 }
 
-// cloneRichMessage 深拷 Layer 227 富文本快照：复制不透明 blocks 字节与内嵌媒体切片，
+// cloneRichMessage 深拷 Layer 228 富文本快照：复制不透明 blocks、Bot API 投影与内嵌媒体切片，
 // 避免发送方/接收方两行共享底层切片（与 postgres 每盒独立 decode 对齐）。
 func cloneRichMessage(m *domain.MessageRichMessage) *domain.MessageRichMessage {
 	if m == nil {
@@ -130,6 +174,7 @@ func cloneRichMessage(m *domain.MessageRichMessage) *domain.MessageRichMessage {
 	clone.Blocks = append([]byte(nil), m.Blocks...)
 	clone.Photos = append([]domain.Photo(nil), m.Photos...)
 	clone.Documents = append([]domain.Document(nil), m.Documents...)
+	clone.BotAPIProjection = append([]byte(nil), m.BotAPIProjection...)
 	return &clone
 }
 

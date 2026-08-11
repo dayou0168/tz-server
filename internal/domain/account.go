@@ -6,24 +6,27 @@ import (
 )
 
 var (
-	ErrPasswordHashInvalid    = errors.New("password hash invalid")
-	ErrSRPIDInvalid           = errors.New("srp id invalid")
-	ErrSRPPasswordChanged     = errors.New("srp password changed")
-	ErrNewSettingsInvalid     = errors.New("new password settings invalid")
-	ErrNewSaltInvalid         = errors.New("new password salt invalid")
-	ErrPasswordRecoveryNA     = errors.New("password recovery not available")
-	ErrEmailCodeInvalid       = errors.New("email code invalid")
-	ErrEmailInvalid           = errors.New("email invalid")
-	ErrEmailNotAllowed        = errors.New("email not allowed")
-	ErrEmailOccupied          = errors.New("email occupied")
-	ErrSessionPasswordNeeded  = errors.New("session password needed")
-	ErrPhoneNumberInvalid     = errors.New("phone number invalid")
-	ErrPhoneNumberOccupied    = errors.New("phone number occupied")
-	ErrPhoneCodeEmpty         = errors.New("phone code empty")
-	ErrPhoneCodeInvalid       = errors.New("phone code invalid")
-	ErrPhoneCodeExpired       = errors.New("phone code expired")
-	ErrPhoneChangeAuthInvalid = errors.New("phone change auth invalid")
-	ErrPhoneChangeForbidden   = errors.New("phone change forbidden")
+	ErrPasswordHashInvalid     = errors.New("password hash invalid")
+	ErrSRPIDInvalid            = errors.New("srp id invalid")
+	ErrSRPPasswordChanged      = errors.New("srp password changed")
+	ErrNewSettingsInvalid      = errors.New("new password settings invalid")
+	ErrNewSaltInvalid          = errors.New("new password salt invalid")
+	ErrPasswordRecoveryNA      = errors.New("password recovery not available")
+	ErrRecoveryCodeEmpty       = errors.New("recovery code empty")
+	ErrRecoveryCodeInvalid     = errors.New("recovery code invalid")
+	ErrPasswordRecoveryExpired = errors.New("password recovery expired")
+	ErrEmailCodeInvalid        = errors.New("email code invalid")
+	ErrEmailInvalid            = errors.New("email invalid")
+	ErrEmailNotAllowed         = errors.New("email not allowed")
+	ErrEmailOccupied           = errors.New("email occupied")
+	ErrSessionPasswordNeeded   = errors.New("session password needed")
+	ErrPhoneNumberInvalid      = errors.New("phone number invalid")
+	ErrPhoneNumberOccupied     = errors.New("phone number occupied")
+	ErrPhoneCodeEmpty          = errors.New("phone code empty")
+	ErrPhoneCodeInvalid        = errors.New("phone code invalid")
+	ErrPhoneCodeExpired        = errors.New("phone code expired")
+	ErrPhoneChangeAuthInvalid  = errors.New("phone change auth invalid")
+	ErrPhoneChangeForbidden    = errors.New("phone change forbidden")
 )
 
 type AuthCodeDeliveryKind string
@@ -116,9 +119,6 @@ type PasswordSettings struct {
 	// Server-only SRP fields. They are persisted but never exposed to rpc/tg conversion.
 	SRPVerifier []byte
 	SRPBSecret  []byte
-
-	RecoveryCode          string
-	RecoveryCodeExpiresAt int64
 }
 
 // ReactionNotifyFrom stores one account-level reaction notification scope.
@@ -175,10 +175,28 @@ func DefaultAccountReactionSettings() AccountReactionSettings {
 }
 
 // DefaultAccountTTLDays 是账号自毁默认期限（无显式设置时）。与历史固定回显一致。
-const DefaultAccountTTLDays = 365
+const (
+	DefaultAccountTTLDays = 365
+	// MaxAccountTTLDays prevents an untrusted int32 TL value from producing an
+	// out-of-range PostgreSQL interval/timestamp during deadline maintenance.
+	MaxAccountTTLDays = 3650
+)
+
+// DisallowedGifts stores the Layer 228 global gift-reception switches.
+type DisallowedGifts struct {
+	UnlimitedStargifts   bool
+	LimitedStargifts     bool
+	UniqueStargifts      bool
+	PremiumGifts         bool
+	StargiftsFromChannel bool
+}
+
+func (g DisallowedGifts) Zero() bool {
+	return !g.UnlimitedStargifts && !g.LimitedStargifts && !g.UniqueStargifts &&
+		!g.PremiumGifts && !g.StargiftsFromChannel
+}
 
 // GlobalPrivacy 是 globalPrivacySettings 的业务层表达（账号级隐私开关）。
-// DisallowedGifts 依赖礼物资产模型（当前未实现），故不建模、保持默认。
 type GlobalPrivacy struct {
 	ArchiveAndMuteNewNoncontactPeers bool
 	KeepArchivedUnmuted              bool
@@ -186,6 +204,7 @@ type GlobalPrivacy struct {
 	HideReadMarks                    bool
 	NewNoncontactPeersRequirePremium bool
 	DisplayGiftsButton               bool
+	DisallowedGifts                  DisallowedGifts
 	// NoncontactPeersPaidStars：非联系人给本人发消息所需 Stars 数。Stars 账本尚未实现，
 	// 此处仅做忠实持久化（往返不丢值），不参与计费逻辑。
 	NoncontactPeersPaidStars int64
@@ -213,7 +232,7 @@ func DefaultAccountSettings() AccountSettings {
 
 // NormalizedTTLDays 返回钳制后的账号自毁期限（0/越界回落默认）。
 func (s AccountSettings) NormalizedTTLDays() int {
-	if s.AccountTTLDays <= 0 {
+	if s.AccountTTLDays <= 0 || s.AccountTTLDays > MaxAccountTTLDays {
 		return DefaultAccountTTLDays
 	}
 	return s.AccountTTLDays
