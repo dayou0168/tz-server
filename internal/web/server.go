@@ -17,22 +17,31 @@ import (
 
 	"go.uber.org/zap"
 
+	"telesrv/internal/branding"
 	"telesrv/internal/domain"
 	"telesrv/internal/links"
 )
 
 type Config struct {
-	Addr          string
-	PublicBaseURL string
-	AppScheme     string
-	WebBaseURL    string
-	AppName       string
-	StickerSets   StickerSetResolver
-	Users         UsernameResolver
-	Channels      PublicChannelResolver
-	Invites       PublicInviteResolver
-	Privacy       AnonymousPrivacyResolver
-	Photos        ProfilePhotoResolver
+	Addr              string
+	PublicBaseURL     string
+	AppScheme         string
+	AppLinkBase       string
+	WebBaseURL        string
+	AppName           string
+	StickerSets       StickerSetResolver
+	Users             UsernameResolver
+	Channels          PublicChannelResolver
+	Invites           PublicInviteResolver
+	Privacy           AnonymousPrivacyResolver
+	Photos            ProfilePhotoResolver
+	UniqueGifts       UniqueStarGiftResolver
+	GiftWithdrawals   StarGiftWithdrawalResolver
+	ModerationAppeals ModerationAppealResolver
+	// TelegramLogin is the optional OIDC/Login HTTP adapter. Public Web owns
+	// the listener so discovery/auth/token and public links share the exact
+	// externally registered origin behind one reverse proxy.
+	TelegramLogin http.Handler
 }
 
 type StickerSetResolver interface {
@@ -66,6 +75,21 @@ type ProfilePhotoResolver interface {
 	GetFile(ctx context.Context, req domain.FileDownloadRequest) (domain.FileChunk, bool, error)
 }
 
+type UniqueStarGiftResolver interface {
+	UniqueBySlug(ctx context.Context, slug string) (domain.UniqueStarGift, bool, error)
+}
+
+type StarGiftWithdrawalResolver interface {
+	ResolveWithdrawal(ctx context.Context, providerRequestID string) (domain.StarGiftWithdrawal, bool, error)
+	CompleteWithdrawal(ctx context.Context, providerRequestID string, date int) (domain.StarGiftWithdrawal, error)
+}
+
+type ModerationAppealResolver interface {
+	ResolveAppealLink(ctx context.Context, token string, now time.Time) (domain.ModerationAppealLink, bool, error)
+	Appeal(ctx context.Context, appealID int64) (domain.ModerationAppeal, bool, error)
+	SubmitAppealLink(ctx context.Context, token, text string, now time.Time) (domain.ModerationAppeal, bool, error)
+}
+
 func Start(ctx context.Context, cfg Config, logger *zap.Logger) (*http.Server, error) {
 	addr := strings.TrimSpace(cfg.Addr)
 	if addr == "" {
@@ -96,6 +120,7 @@ func Start(ctx context.Context, cfg Config, logger *zap.Logger) (*http.Server, e
 			zap.String("addr", addr),
 			zap.String("public_base_url", cfg.PublicBaseURL),
 			zap.String("app_scheme", cfg.AppScheme),
+			zap.String("app_link_base", cfg.AppLinkBase),
 			zap.String("web_base_url", cfg.WebBaseURL))
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Warn("Public link Web endpoint exited", zap.Error(err))
@@ -123,13 +148,14 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		cfg.WebBaseURL = links.DefaultWebBaseURL
 	}
 	if strings.TrimSpace(cfg.AppName) == "" {
-		cfg.AppName = links.DefaultAppName
+		cfg.AppName = branding.ProductName()
 	}
 	if cfg.PublicBaseURL, err = links.ValidateBaseURL(cfg.PublicBaseURL); err != nil {
 		return nil, fmt.Errorf("public base URL: %w", err)
 	}
-	if cfg.AppScheme, err = links.ValidateAppScheme(cfg.AppScheme); err != nil {
-		return nil, fmt.Errorf("app scheme: %w", err)
+	appLinks, err := links.NewAppLinkBuilder(cfg.AppScheme, cfg.AppLinkBase)
+	if err != nil {
+		return nil, fmt.Errorf("app links: %w", err)
 	}
 	if cfg.WebBaseURL, err = links.ValidateBaseURL(cfg.WebBaseURL); err != nil {
 		return nil, fmt.Errorf("Web base URL: %w", err)
@@ -141,42 +167,262 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		logger = zap.NewNop()
 	}
 	h := &handler{
-		stickerSets:   cfg.StickerSets,
-		users:         cfg.Users,
-		channels:      cfg.Channels,
-		invites:       cfg.Invites,
-		privacy:       cfg.Privacy,
-		photos:        cfg.Photos,
-		publicBaseURL: cfg.PublicBaseURL,
-		appScheme:     cfg.AppScheme,
-		webBaseURL:    cfg.WebBaseURL,
-		appName:       cfg.AppName,
-		logger:        logger,
+		stickerSets:     cfg.StickerSets,
+		users:           cfg.Users,
+		channels:        cfg.Channels,
+		invites:         cfg.Invites,
+		privacy:         cfg.Privacy,
+		photos:          cfg.Photos,
+		uniqueGifts:     cfg.UniqueGifts,
+		giftWithdrawals: cfg.GiftWithdrawals,
+		appeals:         cfg.ModerationAppeals,
+		publicBaseURL:   cfg.PublicBaseURL,
+		appScheme:       cfg.AppScheme,
+		appLinks:        appLinks,
+		webBaseURL:      cfg.WebBaseURL,
+		appName:         cfg.AppName,
+		logger:          logger,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.HandleFunc("GET /.well-known/assetlinks.json", h.androidAssetLinks)
-	mux.HandleFunc("GET /_public/avatar/{username}", h.publicAvatar)
+	mux.HandleFunc("GET /payments/dev-stars", h.devStarsCheckout)
+	mux.HandleFunc("GET /_public/avatar/{username}/{photoID}", h.publicAvatar)
 	mux.HandleFunc("GET /addstickers/{shortName}", h.addStickers)
 	mux.HandleFunc("GET /addemoji/{shortName}", h.addEmoji)
 	mux.HandleFunc("GET /addlist/{slug}", h.addList)
+	mux.HandleFunc("GET /nft/{slug}", h.uniqueGift)
+	mux.HandleFunc("GET /nft/{slug}/{$}", h.uniqueGift)
+	mux.HandleFunc("GET /gift-withdrawal/{requestID}", h.starGiftWithdrawal)
+	mux.HandleFunc("POST /gift-withdrawal/{requestID}", h.completeStarGiftWithdrawal)
+	if cfg.ModerationAppeals != nil {
+		mux.HandleFunc("GET /appeal/{token}", h.moderationAppeal)
+		mux.HandleFunc("POST /appeal/{token}", h.moderationAppeal)
+	}
+	if cfg.TelegramLogin != nil {
+		mux.Handle("GET /.well-known/openid-configuration", cfg.TelegramLogin)
+		mux.Handle("GET /.well-known/jwks.json", cfg.TelegramLogin)
+		mux.Handle("GET /auth", cfg.TelegramLogin)
+		mux.Handle("GET /crossapp", cfg.TelegramLogin)
+		mux.Handle("GET /inapp", cfg.TelegramLogin)
+		mux.Handle("POST /auth/status", cfg.TelegramLogin)
+		mux.Handle("POST /token", cfg.TelegramLogin)
+		mux.Handle("GET /telegram-login.js", cfg.TelegramLogin)
+		mux.Handle("GET /js/telegram-login.js", cfg.TelegramLogin)
+	}
 	mux.HandleFunc("GET /{username}", h.publicPeerLink)
 	mux.HandleFunc("GET /{username}/{$}", h.publicPeerLink)
 	return publicSecurityHeaders(mux), nil
 }
 
 type handler struct {
-	stickerSets   StickerSetResolver
-	users         UsernameResolver
-	channels      PublicChannelResolver
-	invites       PublicInviteResolver
-	privacy       AnonymousPrivacyResolver
-	photos        ProfilePhotoResolver
-	publicBaseURL string
-	appScheme     string
-	webBaseURL    string
-	appName       string
-	logger        *zap.Logger
+	stickerSets     StickerSetResolver
+	users           UsernameResolver
+	channels        PublicChannelResolver
+	invites         PublicInviteResolver
+	privacy         AnonymousPrivacyResolver
+	photos          ProfilePhotoResolver
+	uniqueGifts     UniqueStarGiftResolver
+	giftWithdrawals StarGiftWithdrawalResolver
+	appeals         ModerationAppealResolver
+	publicBaseURL   string
+	appScheme       string
+	appLinks        links.AppLinkBuilder
+	webBaseURL      string
+	appName         string
+	logger          *zap.Logger
+}
+
+type moderationAppealPage struct {
+	AppName      string
+	CaseID       int64
+	ExpiresAt    string
+	Submitted    bool
+	AppealID     int64
+	AppealStatus domain.ModerationAppealStatus
+	Error        string
+	AppealText   string
+	CanSubmit    bool
+}
+
+type devStarsCheckoutPage struct {
+	AppName string
+	FormID  string
+}
+
+var devStarsCheckoutTemplate = template.Must(template.New("dev-stars-checkout").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
+<title>Dev Stars checkout · {{.AppName}}</title><style>
+body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:0;padding:24px}.card{max-width:520px;margin:9vh auto;background:#fff;border-radius:16px;padding:28px;box-shadow:0 8px 32px #0002}h1{margin-top:0}.note{color:#53606d}.status{min-height:24px;color:#b42318}button{width:100%;border:0;border-radius:10px;padding:13px 18px;background:#2481cc;color:#fff;font:inherit;font-weight:650;cursor:pointer}button:disabled{opacity:.55;cursor:default}
+</style></head><body><main class="card"><h1>Complete dev purchase</h1>
+<p>This is a local telesrv test checkout. No card, Google Play, App Store, or external payment provider will be charged.</p>
+<p class="note">The package and fiat amount shown by the client are bound to form {{.FormID}}.</p>
+<button id="complete" type="button">Complete test purchase</button><p id="status" class="status" role="status"></p>
+</main><script>
+(() => { const button=document.getElementById('complete'), status=document.getElementById('status');
+button.addEventListener('click', () => { const proxy=window.TelegramWebviewProxy;
+if(!proxy || typeof proxy.postEvent !== 'function'){status.textContent='Open this checkout inside Telegram.';return;}
+button.disabled=true;status.textContent='Submitting…';
+proxy.postEvent('payment_form_submit', JSON.stringify({title:'telesrv dev payment',credentials:{type:'telesrv_dev',form_id:'{{.FormID}}'}}));
+}); })();
+</script></body></html>`))
+
+func (h *handler) devStarsCheckout(w http.ResponseWriter, r *http.Request) {
+	raw := strings.TrimSpace(r.URL.Query().Get("form_id"))
+	formID, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || formID == 0 || raw != strconv.FormatInt(formID, 10) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := devStarsCheckoutTemplate.Execute(w, devStarsCheckoutPage{AppName: h.appName, FormID: raw}); err != nil {
+		h.logger.Warn("render dev Stars checkout failed", zap.Error(err))
+	}
+}
+
+var moderationAppealTemplate = template.Must(template.New("moderation-appeal").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Moderation appeal · {{.AppName}}</title><style>
+body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:0;padding:24px}.card{max-width:620px;margin:6vh auto;background:#fff;border-radius:16px;padding:28px;box-shadow:0 8px 32px #0002}h1{margin-top:0}textarea{box-sizing:border-box;width:100%;min-height:160px;padding:12px;border:1px solid #ccd4dc;border-radius:10px;font:inherit}button{border:0;border-radius:10px;padding:12px 18px;background:#2481cc;color:#fff;font-weight:600;cursor:pointer}.meta{color:#53606d}.error{color:#b42318}.done{color:#18864b;font-weight:600}
+</style></head><body><main class="card"><h1>Moderation appeal</h1><p class="meta">Case #{{.CaseID}} · link expires {{.ExpiresAt}}</p>
+{{if .Submitted}}{{if eq .AppealStatus "granted"}}<p class="done">Your appeal #{{.AppealID}} was granted. Reversible restrictions are being removed through the audited action queue.</p>
+{{else if eq .AppealStatus "rejected"}}<p class="error">Your appeal #{{.AppealID}} was not granted.</p>
+{{else}}<p class="done">Your appeal #{{.AppealID}} has been submitted. It will be reviewed by a separate moderation step.</p>{{end}}
+{{else}}{{if .Error}}<p class="error">{{.Error}}</p>{{end}}{{if .CanSubmit}}<p>Explain why the moderation decision should be reviewed. Do not include passwords, login codes, or payment details.</p><form method="post"><textarea name="appeal_text" maxlength="4000" required>{{.AppealText}}</textarea><p><button type="submit">Submit appeal</button></p></form>{{end}}{{end}}
+</main></body></html>`))
+
+func (h *handler) moderationAppeal(w http.ResponseWriter, r *http.Request) {
+	if h.appeals == nil {
+		http.NotFound(w, r)
+		return
+	}
+	token := r.PathValue("token")
+	now := time.Now().UTC()
+	link, found, err := h.appeals.ResolveAppealLink(r.Context(), token, now)
+	if err != nil || !found {
+		http.NotFound(w, r)
+		return
+	}
+	page := moderationAppealPage{
+		AppName: h.appName, CaseID: link.CaseID,
+		ExpiresAt: link.ExpiresAt.UTC().Format(time.RFC3339),
+		Submitted: link.AppealID > 0, AppealID: link.AppealID,
+		CanSubmit: link.AppealID == 0,
+	}
+	if link.AppealID > 0 {
+		appeal, appealFound, appealErr := h.appeals.Appeal(r.Context(), link.AppealID)
+		if appealErr != nil || !appealFound || appeal.CaseID != link.CaseID {
+			h.logger.Warn("resolve linked moderation appeal status failed",
+				zap.Int64("case_id", link.CaseID),
+				zap.Int64("appeal_id", link.AppealID),
+				zap.Error(appealErr))
+			http.Error(w, "The appeal status is temporarily unavailable.", http.StatusServiceUnavailable)
+			return
+		}
+		page.AppealStatus = appeal.Status
+	}
+	status := http.StatusOK
+	if r.Method == http.MethodPost && !page.Submitted {
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+		if err := r.ParseForm(); err != nil {
+			page.Error = "The appeal form is too large or invalid."
+			status = http.StatusBadRequest
+		} else {
+			page.AppealText = strings.TrimSpace(r.FormValue("appeal_text"))
+			appeal, _, submitErr := h.appeals.SubmitAppealLink(
+				r.Context(), token, page.AppealText, now,
+			)
+			switch {
+			case submitErr == nil:
+				page.Submitted = true
+				page.CanSubmit = false
+				page.AppealID = appeal.ID
+				page.AppealStatus = appeal.Status
+				page.AppealText = ""
+			case errors.Is(submitErr, domain.ErrModerationCaseConflict):
+				page.Error = "The moderation action is still being finalized. Please retry shortly."
+				status = http.StatusConflict
+			case errors.Is(submitErr, domain.ErrModerationCaseInvalid):
+				page.Error = "The appeal text is invalid."
+				status = http.StatusBadRequest
+			default:
+				h.logger.Warn("moderation appeal submission failed",
+					zap.Int64("case_id", link.CaseID),
+					zap.Error(submitErr))
+				page.Error = "The appeal could not be submitted. Please retry."
+				status = http.StatusInternalServerError
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.WriteHeader(status)
+	if err := moderationAppealTemplate.Execute(w, page); err != nil {
+		h.logger.Warn("render moderation appeal page failed",
+			zap.Int64("case_id", link.CaseID), zap.Error(err))
+	}
+}
+
+type starGiftWithdrawalPage struct {
+	AppName      string
+	Title        string
+	Slug         string
+	Status       string
+	OwnerAddress string
+	GiftAddress  string
+	ExpiresAt    string
+	CanComplete  bool
+}
+
+var starGiftWithdrawalTemplate = template.Must(template.New("star-gift-withdrawal").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} · {{.AppName}}</title><style>
+body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:0;padding:32px}.card{max-width:560px;margin:8vh auto;background:#fff;border-radius:16px;padding:28px;box-shadow:0 8px 32px #0002}h1{margin-top:0}.meta{overflow-wrap:anywhere;color:#53606d}button{border:0;border-radius:10px;padding:12px 18px;background:#2481cc;color:#fff;font-weight:600;cursor:pointer}.done{color:#18864b;font-weight:600}
+</style></head><body><main class="card"><h1>{{.Title}}</h1><p class="meta">Collectible: {{.Slug}}</p>
+{{if .CanComplete}}<p>This export is handled only by {{.AppName}}'s internal ledger. No external blockchain or wallet is contacted.</p><form method="post"><button type="submit">Complete local export</button></form><p class="meta">Expires: {{.ExpiresAt}}</p>{{else}}<p class="done">Status: {{.Status}}</p>{{if .OwnerAddress}}<p class="meta">Owner address: {{.OwnerAddress}}</p><p class="meta">Gift address: {{.GiftAddress}}</p>{{end}}{{end}}
+</main></body></html>`))
+
+func (h *handler) starGiftWithdrawal(w http.ResponseWriter, r *http.Request) {
+	h.renderStarGiftWithdrawal(w, r, false)
+}
+
+func (h *handler) completeStarGiftWithdrawal(w http.ResponseWriter, r *http.Request) {
+	h.renderStarGiftWithdrawal(w, r, true)
+}
+
+func (h *handler) renderStarGiftWithdrawal(w http.ResponseWriter, r *http.Request, complete bool) {
+	requestID := strings.TrimSpace(r.PathValue("requestID"))
+	if h.giftWithdrawals == nil || requestID == "" || len(requestID) > 256 {
+		http.NotFound(w, r)
+		return
+	}
+	var withdrawal domain.StarGiftWithdrawal
+	var found bool
+	var err error
+	if complete {
+		withdrawal, err = h.giftWithdrawals.CompleteWithdrawal(r.Context(), requestID, int(time.Now().Unix()))
+		found = err == nil
+	} else {
+		withdrawal, found, err = h.giftWithdrawals.ResolveWithdrawal(r.Context(), requestID)
+	}
+	if err != nil || !found {
+		http.NotFound(w, r)
+		return
+	}
+	page := starGiftWithdrawalPage{AppName: h.appName, Title: withdrawal.Gift.Title, Slug: withdrawal.Gift.Slug,
+		Status: withdrawal.Status, OwnerAddress: withdrawal.Gift.OwnerAddress, GiftAddress: withdrawal.Gift.GiftAddress,
+		ExpiresAt:   time.Unix(int64(withdrawal.ExpiresAt), 0).UTC().Format(time.RFC3339),
+		CanComplete: withdrawal.Status == "pending" && withdrawal.ExpiresAt > int(time.Now().Unix())}
+	if page.Title == "" {
+		page.Title = "Collectible gift export"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := starGiftWithdrawalTemplate.Execute(w, page); err != nil {
+		h.logger.Warn("render star gift withdrawal", zap.Error(err))
+	}
 }
 
 func (h *handler) healthz(w http.ResponseWriter, _ *http.Request) {
@@ -325,6 +571,63 @@ func (h *handler) publicInviteAvatar(w http.ResponseWriter, r *http.Request, cha
 	h.servePublicPhoto(w, r, photo)
 }
 
+func (h *handler) uniqueGift(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	if h.uniqueGifts == nil || !validStarGiftSlugPath(slug) {
+		http.NotFound(w, r)
+		return
+	}
+	unique, found, err := h.uniqueGifts.UniqueBySlug(r.Context(), slug)
+	if err != nil {
+		h.logger.Error("Public unique star gift lookup failed", zap.String("slug", slug), zap.Error(err))
+		http.Error(w, "collectible gift lookup failed", http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	canonicalSlug := unique.Slug
+	if unique.ID <= 0 || unique.GiftID <= 0 || unique.Num <= 0 ||
+		!validStarGiftSlugPath(canonicalSlug) || !strings.EqualFold(slug, canonicalSlug) ||
+		!utf8.ValidString(unique.Title) || utf8.RuneCountInString(unique.Title) > domain.MaxStarGiftTitleRunes {
+		h.logger.Error("Public unique star gift resolver returned invalid aggregate",
+			zap.String("requested_slug", slug), zap.String("resolved_slug", canonicalSlug),
+			zap.Int64("unique_id", unique.ID), zap.Int64("gift_id", unique.GiftID), zap.Int("num", unique.Num))
+		http.Error(w, "collectible gift lookup failed", http.StatusInternalServerError)
+		return
+	}
+	if slug != canonicalSlug || strings.HasSuffix(r.URL.Path, "/") {
+		http.Redirect(w, r, h.publicURL("nft", canonicalSlug), http.StatusPermanentRedirect)
+		return
+	}
+	title := strings.TrimSpace(unique.Title)
+	if title == "" {
+		title = "Collectible gift"
+	}
+	subtitle := fmt.Sprintf("Collectible #%d", unique.Num)
+	if unique.AvailabilityIssued > 0 && unique.AvailabilityTotal >= unique.AvailabilityIssued {
+		subtitle += fmt.Sprintf(" · %s/%s issued", groupedDecimal(unique.AvailabilityIssued), groupedDecimal(unique.AvailabilityTotal))
+	}
+	app := h.appURL("nft", "slug", canonicalSlug)
+	data := pageData{
+		AppName:      h.appName,
+		Title:        title,
+		KindLabel:    "collectible gift",
+		Subtitle:     subtitle,
+		Description:  "This collectible was created from a gift on " + h.appName + ". Open it in the app to view its current details.",
+		CanonicalURL: h.publicURL("nft", canonicalSlug),
+		AppURL:       template.URL(app),
+		LegacyTgURL:  template.URL(legacyTgURL("nft", "slug", canonicalSlug)),
+	}
+	data.AppURLJS = template.JS(strconv.Quote(app))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
+	if err := landingTemplate.Execute(w, data); err != nil {
+		h.logger.Error("Render public unique star gift page failed", zap.String("slug", canonicalSlug), zap.Error(err))
+	}
+}
+
 func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.PathValue("username"))
 	if !validUsernamePath(username) {
@@ -346,8 +649,8 @@ func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 		h.serveUsernameNotFound(w, username)
 		return
 	}
+	app := h.appLinks.BuildUsername(peer.username, params)
 	params.Set("domain", peer.username)
-	app := schemeURLValues(h.appScheme, "resolve", params)
 	legacy := schemeURLValues("tg", "resolve", params)
 	description := peer.about
 	if description == "" {
@@ -567,15 +870,20 @@ func (h *handler) resolvePublicPeer(ctx context.Context, username string) (publi
 }
 
 func (h *handler) publicUserPeer(ctx context.Context, requested string, u domain.User) (publicPeer, bool, error) {
-	if u.ID == 0 || !strings.EqualFold(strings.TrimSpace(u.Username), requested) || !validUsernamePath(u.Username) {
+	requested = domain.NormalizeUsername(requested)
+	if u.ID == 0 || !validUsernamePath(requested) {
 		return publicPeer{}, false, fmt.Errorf("user username lookup returned invalid owner for %q", requested)
+	}
+	canonicalUsername := requested
+	if strings.EqualFold(strings.TrimSpace(u.Username), requested) && validUsernamePath(u.Username) {
+		canonicalUsername = strings.TrimSpace(u.Username)
 	}
 	title := strings.TrimSpace(u.FirstName + " " + u.LastName)
 	if title == "" {
-		title = u.Username
+		title = canonicalUsername
 	}
 	if err := validatePublicPeerText(title, u.About); err != nil {
-		return publicPeer{}, false, fmt.Errorf("invalid public user %q: %w", u.Username, err)
+		return publicPeer{}, false, fmt.Errorf("invalid public user %q: %w", requested, err)
 	}
 	about := ""
 	photoVisible := u.Bot
@@ -603,7 +911,7 @@ func (h *handler) publicUserPeer(ctx context.Context, requested string, u domain
 	}
 	peer := publicPeer{
 		kind:     publicPeerUser,
-		username: u.Username,
+		username: canonicalUsername,
 		title:    title,
 		about:    about,
 		verified: u.Verified,
@@ -626,15 +934,20 @@ func (h *handler) publicUserPeer(ctx context.Context, requested string, u domain
 }
 
 func (h *handler) publicChannelPeer(ctx context.Context, requested string, ch domain.Channel) (publicPeer, bool, error) {
-	if ch.ID == 0 || ch.Deleted || ch.ParticipantsCount < 0 || (!ch.Broadcast && !ch.Megagroup) || !strings.EqualFold(strings.TrimSpace(ch.Username), requested) || !validUsernamePath(ch.Username) {
+	requested = domain.NormalizeUsername(requested)
+	if ch.ID == 0 || ch.Deleted || ch.ParticipantsCount < 0 || (!ch.Broadcast && !ch.Megagroup) || !validUsernamePath(requested) {
 		return publicPeer{}, false, fmt.Errorf("channel username lookup returned invalid owner for %q", requested)
 	}
+	canonicalUsername := requested
+	if strings.EqualFold(strings.TrimSpace(ch.Username), requested) && validUsernamePath(ch.Username) {
+		canonicalUsername = strings.TrimSpace(ch.Username)
+	}
 	if err := validatePublicPeerText(ch.Title, ch.About); err != nil {
-		return publicPeer{}, false, fmt.Errorf("invalid public channel %q: %w", ch.Username, err)
+		return publicPeer{}, false, fmt.Errorf("invalid public channel %q: %w", requested, err)
 	}
 	peer := publicPeer{
 		kind:        publicPeerChannel,
-		username:    ch.Username,
+		username:    canonicalUsername,
 		title:       strings.TrimSpace(ch.Title),
 		about:       strings.TrimSpace(ch.About),
 		verified:    ch.Verified,
@@ -922,7 +1235,7 @@ func publicWebAppURL(webBaseURL, legacyURL string) string {
 
 func publicSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -952,17 +1265,16 @@ func validSlugPath(slug string) bool {
 	return links.ValidChatlistSlug(slug)
 }
 
-func validUsernamePath(username string) bool {
-	if username == "" || len(username) < 5 || len(username) > 32 {
+func validStarGiftSlugPath(slug string) bool {
+	if slug == "" || len(slug) > domain.MaxStarGiftSlugBytes {
 		return false
 	}
-	for i, r := range username {
+	for _, r := range slug {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
-		case r >= '0' && r <= '9', r == '_':
-			if i == 0 {
-				return false
-			}
+		case r >= 'a' && r <= 'z':
+		case r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+		case r == '.' || r == '_' || r == '-':
 		default:
 			return false
 		}
@@ -984,6 +1296,10 @@ func validInviteHashPath(hash string) bool {
 		return false
 	}
 	return true
+}
+
+func validUsernamePath(username string) bool {
+	return domain.ValidCollectibleUsername(domain.NormalizeUsername(username))
 }
 
 func linkKind(set domain.StickerSet) string {
@@ -1025,7 +1341,7 @@ func itemNoun(set domain.StickerSet, count int) string {
 }
 
 func (h *handler) appURL(kind, key, value string) string {
-	return schemeURL(h.appScheme, kind, key, value)
+	return h.appLinks.Build(kind, url.Values{key: []string{value}})
 }
 
 func legacyTgURL(kind, key, value string) string {

@@ -12,14 +12,16 @@ const (
 	UpdateEventReadChannelDiscussionOutbox UpdateEventType = "read_channel_discussion_outbox"
 	UpdateEventReadMessageContents         UpdateEventType = "read_message_contents"
 	UpdateEventEditMessage                 UpdateEventType = "edit_message"
+	// UpdateEventBotCallbackQuery 仅用于 Bot API 专用 update_id 队列投影；不写账号
+	// pts/difference/outbox。
+	UpdateEventBotCallbackQuery UpdateEventType = "bot_callback_query"
 	// UpdateEventWebPage 映射 updateWebPage：异步解析完成后把消息里的 pending 链接预览
 	// 占位就地替换为已解析卡片。携带账号 pts（非 LacksWirePts），消息快照经 box JOIN 重建，
 	// 故 difference/dispatch 与 edit_message 同走通用消息事件路径，仅 tg 投影构造器不同。
-	UpdateEventWebPage          UpdateEventType = "web_page"
-	UpdateEventMessageReactions UpdateEventType = "message_reactions"
+	UpdateEventWebPage UpdateEventType = "web_page"
 	// UpdateEventMessagePoll 映射 updateMessagePoll（投票/关闭后 poll 状态变化；
 	// Message 为该 owner 视角消息，media 在 difference 重放时按 viewer 重新 enrich）。
-	// 与 reaction 同款：占账号 pts 但 TL 构造器无 pts，见 LacksWirePts。
+	// 当前历史实现仍将 poll 作为待复核的 LacksWirePts 事件。
 	UpdateEventMessagePoll      UpdateEventType = "message_poll"
 	UpdateEventContactsReset    UpdateEventType = "contacts_reset"
 	UpdateEventDialogPinned     UpdateEventType = "dialog_pinned"
@@ -27,10 +29,13 @@ const (
 	UpdateEventDialogUnreadMark UpdateEventType = "dialog_unread_mark"
 	UpdateEventPeerSettings     UpdateEventType = "peer_settings"
 	UpdateEventPeerStoryBlocked UpdateEventType = "peer_story_blocked"
-	// UpdateEventUserPhone 映射 updateUserPhone。它是账号绝对状态更新，TL
-	// 构造器不携 pts；事件仍占账号 pts，以便其它设备在线/离线保持同一水位。
-	UpdateEventUserPhone      UpdateEventType = "user_phone"
-	UpdateEventDeleteMessages UpdateEventType = "delete_messages"
+	// UpdateEventUserPhone 只用于读取历史版本已落库的 updateUserPhone 事件。
+	// TL 构造器不携 pts，当前写路径禁止再产生该 event。
+	UpdateEventUserPhone UpdateEventType = "user_phone"
+	// UpdateEventUserEmojiStatus carries the exact immutable status snapshot.
+	// It consumes account pts even though updateUserEmojiStatus has no pts.
+	UpdateEventUserEmojiStatus UpdateEventType = "user_emoji_status"
+	UpdateEventDeleteMessages  UpdateEventType = "delete_messages"
 	// UpdateEventPinnedMessages 映射 updatePinnedMessages（私聊置顶/取消
 	// 置顶；MessageIDs 是该 owner 自己视角的 box id，Bool 为 pinned）。
 	// TL 构造器自带账号 pts/pts_count，不属于 LacksWirePts。
@@ -39,7 +44,6 @@ const (
 	UpdateEventDialogFilterOrder        UpdateEventType = "dialog_filter_order"
 	UpdateEventDialogFilters            UpdateEventType = "dialog_filters"
 	UpdateEventFolderPeers              UpdateEventType = "folder_peers"
-	UpdateEventChannelAvailable         UpdateEventType = "channel_available_messages"
 	UpdateEventChannelViewForum         UpdateEventType = "channel_view_forum_as_messages"
 	UpdateEventStory                    UpdateEventType = "story"
 	UpdateEventReadStories              UpdateEventType = "read_stories"
@@ -81,6 +85,7 @@ type UpdateEvent struct {
 	Peers            []Peer
 	Bool             bool
 	Phone            string
+	EmojiStatus      UserEmojiStatus
 	Settings         PeerSettings
 	MessageIDs       []int
 	MaxID            int
@@ -106,6 +111,11 @@ type UpdateEvent struct {
 	QuickReplies      []QuickReply
 	QuickReply        QuickReply
 	QuickReplyMessage QuickReplyMessage
+	BotCallbackQuery  *BotCallbackQuery
+	// BotAPIUpdateID is the HTTP Bot API update_id. It is intentionally separate
+	// from MTProto Pts: Bot API ephemeral envelopes never advance account state.
+	BotAPIUpdateID   int64
+	EphemeralMessage *EphemeralMessage
 }
 
 // LacksWirePts 表示该事件占用了账号 pts，但它对应的 TL update 构造器没有
@@ -114,8 +124,7 @@ type UpdateEvent struct {
 // 下一条真正带 pts 的更新会被判为空洞。
 func (e UpdateEvent) LacksWirePts() bool {
 	switch e.Type {
-	case UpdateEventMessageReactions,
-		UpdateEventMessagePoll,
+	case UpdateEventMessagePoll,
 		UpdateEventDraftMessage,
 		UpdateEventChannelState,
 		UpdateEventContactsReset,
@@ -127,10 +136,10 @@ func (e UpdateEvent) LacksWirePts() bool {
 		UpdateEventPeerSettings,
 		UpdateEventPeerStoryBlocked,
 		UpdateEventUserPhone,
+		UpdateEventUserEmojiStatus,
 		UpdateEventDialogFilter,
 		UpdateEventDialogFilterOrder,
 		UpdateEventDialogFilters,
-		UpdateEventChannelAvailable,
 		UpdateEventChannelViewForum,
 		UpdateEventStory,
 		UpdateEventReadStories,
@@ -167,7 +176,10 @@ type UpdateDifference struct {
 
 // ChannelDifferenceNudge is a computed account-level hint that a channel diff is dirty.
 type ChannelDifferenceNudge struct {
-	ChannelID int64
-	Pts       int
-	Channel   *ChannelView
+	ChannelID           int64
+	Pts                 int
+	ChannelUpdatesDirty bool
+	AvailableMinID      int
+	HistoryClearDate    int
+	Channel             *ChannelView
 }

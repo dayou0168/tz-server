@@ -82,7 +82,7 @@ func tgChannelMessage(viewerUserID int64, m domain.ChannelMessage) tg.MessageCla
 		return nil
 	}
 	peer := &tg.PeerChannel{ChannelID: m.ChannelID}
-	outgoing := m.SenderUserID == viewerUserID && viewerUserID != 0 && m.From.Type != domain.PeerTypeChannel
+	outgoing := m.SenderUserID == viewerUserID && viewerUserID != 0 && (m.SavedPeer.ID != 0 || m.From.Type != domain.PeerTypeChannel)
 	from := tg.PeerClass(nil)
 	if !m.Post && m.SendAs != nil && m.SendAs.ID != 0 {
 		from = tgPeer(*m.SendAs)
@@ -113,6 +113,9 @@ func tgChannelMessage(viewerUserID int64, m domain.ChannelMessage) tg.MessageCla
 		if msg.Action == nil {
 			msg.Action = &tg.MessageActionEmpty{}
 		}
+		if m.SavedPeer.ID != 0 {
+			msg.SetSavedPeerID(tgPeer(m.SavedPeer))
+		}
 		if reply := tgMessageReplyHeader(domain.Message{
 			Peer:    domain.Peer{Type: domain.PeerTypeChannel, ID: m.ChannelID},
 			ReplyTo: m.ReplyTo,
@@ -138,6 +141,23 @@ func tgChannelMessage(viewerUserID int64, m domain.ChannelMessage) tg.MessageCla
 	if m.SavedPeer.ID != 0 {
 		// 频道私信(monoforum):saved_peer_id 让客户端把消息归入对应订阅者子会话。
 		msg.SetSavedPeerID(tgPeer(m.SavedPeer))
+	}
+	if suggested, ok := tgSuggestedPost(m.SuggestedPost); ok {
+		if m.Post {
+			if m.SuggestedPost != nil && m.SuggestedPost.Accepted && m.SuggestedPost.Price != nil {
+				switch m.SuggestedPost.Price.Kind {
+				case domain.SuggestedPostPriceStars:
+					msg.SetPaidSuggestedPostStars(true)
+				case domain.SuggestedPostPriceTON:
+					msg.SetPaidSuggestedPostTon(true)
+				}
+			}
+		} else {
+			msg.SetSuggestedPost(suggested)
+		}
+	}
+	if m.PaidMessageStars > 0 {
+		msg.SetPaidMessageStars(m.PaidMessageStars)
 	}
 	if m.Pinned {
 		msg.SetPinned(true)
@@ -202,6 +222,8 @@ func tgChannelMessageAction(action domain.ChannelMessageAction) tg.MessageAction
 	switch action.Type {
 	case domain.ChannelActionCreate:
 		return &tg.MessageActionChannelCreate{Title: action.Title}
+	case domain.ChannelActionHistoryClear:
+		return &tg.MessageActionHistoryClear{}
 	case domain.ChannelActionChatAddUser, domain.ChannelActionChatJoined:
 		return &tg.MessageActionChatAddUser{Users: append([]int64(nil), action.UserIDs...)}
 	case domain.ChannelActionChatJoinedByLink:
@@ -284,11 +306,55 @@ func tgChannelMessageAction(action domain.ChannelMessageAction) tg.MessageAction
 		}
 	case domain.ChannelActionStarGift:
 		return tgMessageActionStarGift(action.StarGift)
+	case domain.ChannelActionStarGiftUnique:
+		return tgMessageActionStarGiftUnique(action.StarGiftUnique)
 	case domain.ChannelActionSetChatWallpaper:
 		if wallpaper := tgWallpaper(action.Wallpaper); wallpaper != nil {
 			return &tg.MessageActionSetChatWallPaper{Wallpaper: wallpaper}
 		}
 		return nil
+	case domain.ChannelActionChangeCommunity:
+		out := &tg.MessageActionChangeCommunity{}
+		if action.CommunityID != 0 {
+			out.SetCommunityID(action.CommunityID)
+		}
+		return out
+	case domain.ChannelActionSuggestedPostApproval:
+		out := &tg.MessageActionSuggestedPostApproval{
+			Rejected:      action.SuggestedPostRejected,
+			BalanceTooLow: action.SuggestedPostBalanceTooLow,
+		}
+		if action.SuggestedPostRejectComment != "" {
+			out.SetRejectComment(action.SuggestedPostRejectComment)
+		}
+		if action.SuggestedPostScheduleDate > 0 {
+			out.SetScheduleDate(action.SuggestedPostScheduleDate)
+		}
+		if price := tgSuggestedPostPrice(action.SuggestedPostPrice); price != nil {
+			out.SetPrice(price)
+		}
+		return out
+	case domain.ChannelActionSuggestedPostSuccess:
+		if price := tgSuggestedPostPrice(action.SuggestedPostPrice); price != nil {
+			return &tg.MessageActionSuggestedPostSuccess{Price: price}
+		}
+		return nil
+	case domain.ChannelActionSuggestedPostRefund:
+		return &tg.MessageActionSuggestedPostRefund{PayerInitiated: action.SuggestedPostPayerInitiated}
+	default:
+		return nil
+	}
+}
+
+func tgSuggestedPostPrice(price *domain.SuggestedPostPrice) tg.StarsAmountClass {
+	if price == nil {
+		return nil
+	}
+	switch price.Kind {
+	case domain.SuggestedPostPriceStars:
+		return &tg.StarsAmount{Amount: price.Amount, Nanos: price.Nanos}
+	case domain.SuggestedPostPriceTON:
+		return &tg.StarsTonAmount{Amount: price.Amount}
 	default:
 		return nil
 	}
@@ -386,6 +452,9 @@ func tgChannel(viewerUserID int64, ch domain.Channel, self *domain.ChannelMember
 	out := &tg.Channel{
 		Creator:    ch.CreatorUserID == viewerUserID && viewerUserID != 0,
 		Verified:   ch.Verified,
+		Scam:       ch.Scam,
+		Fake:       ch.Fake,
+		Gigagroup:  ch.Gigagroup,
 		Broadcast:  ch.Broadcast,
 		Megagroup:  ch.Megagroup,
 		Forum:      ch.Forum,
@@ -423,9 +492,11 @@ func tgChannel(viewerUserID int64, ch domain.Channel, self *domain.ChannelMember
 	if ch.LinkedMonoforumID != 0 && ch.BroadcastMessagesAllowed {
 		out.SetLinkedMonoforumID(ch.LinkedMonoforumID)
 	}
+	if ch.LinkedCommunityID != 0 {
+		out.SetLinkedCommunityID(ch.LinkedCommunityID)
+	}
 	if ch.Username != "" {
 		out.SetUsername(ch.Username)
-		out.SetUsernames(tgUsernames(ch.Username))
 	}
 	if color := tgPeerColor(ch.Color); color != nil {
 		out.SetColor(color)
@@ -482,14 +553,22 @@ func tgChannelFull(view domain.ChannelView, publicBaseURL ...string) *tg.Channel
 		CanViewParticipants: channelMemberIsAdmin(view.Self) || !ch.MembersListAdminOnly(),
 		CanSetUsername:      view.Self.Role == domain.ChannelRoleCreator,
 		CanDeleteChannel:    view.Self.Role == domain.ChannelRoleCreator,
-		ID:                  ch.ID,
-		About:               ch.About,
-		ReadInboxMaxID:      view.Dialog.ReadInboxMaxID,
-		ReadOutboxMaxID:     view.Dialog.ReadOutboxMaxID,
-		UnreadCount:         view.Dialog.UnreadCount,
-		ChatPhoto:           tgChannelChatPhotoFull(ch),
-		NotifySettings:      *tdesktop.NotifySettings(),
-		Pts:                 ch.Pts,
+		// TDesktop only exposes the Statistics entry after channelFull.can_view_stats.
+		// The stats RPCs enforce the same creator/admin boundary, so project the
+		// capability from the membership instead of leaving a reachable service
+		// hidden behind a permanently false wire flag. Monoforum is an internal
+		// direct-message container and has no independent statistics surface.
+		CanViewStats: !ch.Monoforum && channelMemberIsAdmin(view.Self),
+		ID:           ch.ID,
+		// Official clients render localized warnings from scam/fake flags.
+		// About remains the owner's unmodified description.
+		About:           ch.About,
+		ReadInboxMaxID:  view.Dialog.ReadInboxMaxID,
+		ReadOutboxMaxID: view.Dialog.ReadOutboxMaxID,
+		UnreadCount:     view.Dialog.UnreadCount,
+		ChatPhoto:       tgChannelChatPhotoFull(ch),
+		NotifySettings:  *tdesktop.NotifySettings(),
+		Pts:             ch.Pts,
 	}
 	if ch.ParticipantsCount > 0 {
 		full.SetParticipantsCount(ch.ParticipantsCount)
@@ -590,6 +669,23 @@ func tgChannelFull(view domain.ChannelView, publicBaseURL ...string) *tg.Channel
 		full.SetPaidReactionsAvailable(true)
 	}
 	return full
+}
+
+// applyChannelStatsCapability completes the config-dependent half of the
+// channelFull statistics capability. TDLib deliberately clears
+// can_view_stats when stats_dc is absent or invalid, so these fields must be
+// projected as one invariant rather than as independent optional hints.
+// A manually constructed zero-value Router config is treated as unavailable;
+// production config validation requires a positive canonical DC.
+func (r *Router) applyChannelStatsCapability(full *tg.ChannelFull) {
+	if full == nil || !full.CanViewStats {
+		return
+	}
+	if r.cfg.DC <= 0 {
+		full.CanViewStats = false
+		return
+	}
+	full.SetStatsDC(r.cfg.DC)
 }
 
 func channelMemberIsAdmin(member domain.ChannelMember) bool {
@@ -792,21 +888,23 @@ func tgAdminLogMessage(viewerUserID, channelID int64, msg *domain.ChannelMessage
 
 func tgChatAdminRights(rights domain.ChannelAdminRights) tg.ChatAdminRights {
 	return tg.ChatAdminRights{
-		ChangeInfo:     rights.ChangeInfo,
-		PostMessages:   rights.PostMessages,
-		EditMessages:   rights.EditMessages,
-		DeleteMessages: rights.DeleteMessages,
-		PostStories:    rights.PostStories,
-		EditStories:    rights.EditStories,
-		DeleteStories:  rights.DeleteStories,
-		BanUsers:       rights.BanUsers,
-		InviteUsers:    rights.InviteUsers,
-		PinMessages:    rights.PinMessages,
-		AddAdmins:      rights.AddAdmins,
-		Anonymous:      rights.Anonymous,
-		ManageCall:     rights.ManageCall,
-		Other:          true,
-		ManageRanks:    rights.ManageRanks,
+		ChangeInfo:        rights.ChangeInfo,
+		PostMessages:      rights.PostMessages,
+		EditMessages:      rights.EditMessages,
+		DeleteMessages:    rights.DeleteMessages,
+		PostStories:       rights.PostStories,
+		EditStories:       rights.EditStories,
+		DeleteStories:     rights.DeleteStories,
+		BanUsers:          rights.BanUsers,
+		InviteUsers:       rights.InviteUsers,
+		PinMessages:       rights.PinMessages,
+		AddAdmins:         rights.AddAdmins,
+		Anonymous:         rights.Anonymous,
+		ManageCall:        rights.ManageCall,
+		Other:             true,
+		ManageTopics:      rights.ManageTopics,
+		ManageRanks:       rights.ManageRanks,
+		ManageLinkedPeers: rights.ManageLinkedPeers,
 		// manage_direct_messages(flags.17):客户端据此在母频道上判定 canAccessMonoforum,
 		// 从而为关联 monoforum 派生 MonoforumAdmin(Direct-Messages 容器渲染所需)。
 		ManageDirectMessages: rights.ManageDirectMessages,
@@ -832,36 +930,40 @@ func domainChannelAdminRights(rights tg.ChatAdminRights) domain.ChannelAdminRigh
 		AddAdmins:            rights.AddAdmins,
 		Anonymous:            rights.Anonymous,
 		ManageCall:           rights.ManageCall,
+		ManageChat:           rights.Other,
+		ManageTopics:         rights.ManageTopics,
 		ManageRanks:          rights.ManageRanks,
+		ManageLinkedPeers:    rights.ManageLinkedPeers,
 		ManageDirectMessages: rights.ManageDirectMessages,
 	}
 }
 
 func tgChatBannedRights(rights domain.ChannelBannedRights) tg.ChatBannedRights {
 	return tg.ChatBannedRights{
-		ViewMessages:    rights.ViewMessages,
-		SendMessages:    rights.SendMessages,
-		SendMedia:       rights.SendMedia,
-		SendStickers:    rights.SendStickers,
-		SendGifs:        rights.SendGifs,
-		SendGames:       rights.SendGames,
-		SendInline:      rights.SendInline,
-		EmbedLinks:      rights.EmbedLinks,
-		SendPolls:       rights.SendPolls,
-		ChangeInfo:      rights.ChangeInfo,
-		InviteUsers:     rights.InviteUsers,
-		PinMessages:     rights.PinMessages,
-		ManageTopics:    rights.ManageTopics,
-		SendPhotos:      rights.SendPhotos,
-		SendVideos:      rights.SendVideos,
-		SendRoundvideos: rights.SendRoundvideos,
-		SendAudios:      rights.SendAudios,
-		SendVoices:      rights.SendVoices,
-		SendDocs:        rights.SendDocs,
-		SendPlain:       rights.SendPlain,
-		EditRank:        rights.EditRank,
-		SendReactions:   rights.SendReactions,
-		UntilDate:       rights.UntilDate,
+		ViewMessages:      rights.ViewMessages,
+		SendMessages:      rights.SendMessages,
+		SendMedia:         rights.SendMedia,
+		SendStickers:      rights.SendStickers,
+		SendGifs:          rights.SendGifs,
+		SendGames:         rights.SendGames,
+		SendInline:        rights.SendInline,
+		EmbedLinks:        rights.EmbedLinks,
+		SendPolls:         rights.SendPolls,
+		ChangeInfo:        rights.ChangeInfo,
+		InviteUsers:       rights.InviteUsers,
+		PinMessages:       rights.PinMessages,
+		ManageTopics:      rights.ManageTopics,
+		SendPhotos:        rights.SendPhotos,
+		SendVideos:        rights.SendVideos,
+		SendRoundvideos:   rights.SendRoundvideos,
+		SendAudios:        rights.SendAudios,
+		SendVoices:        rights.SendVoices,
+		SendDocs:          rights.SendDocs,
+		SendPlain:         rights.SendPlain,
+		EditRank:          rights.EditRank,
+		SendReactions:     rights.SendReactions,
+		ManageLinkedPeers: rights.ManageLinkedPeers,
+		UntilDate:         rights.UntilDate,
 	}
 }
 
@@ -875,29 +977,30 @@ func tgDefaultChatBannedRights(rights domain.ChannelBannedRights) tg.ChatBannedR
 
 func domainChannelBannedRights(rights tg.ChatBannedRights) domain.ChannelBannedRights {
 	return domain.ChannelBannedRights{
-		ViewMessages:    rights.ViewMessages,
-		SendMessages:    rights.SendMessages,
-		SendMedia:       rights.SendMedia,
-		SendStickers:    rights.SendStickers,
-		SendGifs:        rights.SendGifs,
-		SendGames:       rights.SendGames,
-		SendInline:      rights.SendInline,
-		EmbedLinks:      rights.EmbedLinks,
-		SendPolls:       rights.SendPolls,
-		ChangeInfo:      rights.ChangeInfo,
-		InviteUsers:     rights.InviteUsers,
-		PinMessages:     rights.PinMessages,
-		ManageTopics:    rights.ManageTopics,
-		SendPhotos:      rights.SendPhotos,
-		SendVideos:      rights.SendVideos,
-		SendRoundvideos: rights.SendRoundvideos,
-		SendAudios:      rights.SendAudios,
-		SendVoices:      rights.SendVoices,
-		SendDocs:        rights.SendDocs,
-		SendPlain:       rights.SendPlain,
-		EditRank:        rights.EditRank,
-		SendReactions:   rights.SendReactions,
-		UntilDate:       rights.UntilDate,
+		ViewMessages:      rights.ViewMessages,
+		SendMessages:      rights.SendMessages,
+		SendMedia:         rights.SendMedia,
+		SendStickers:      rights.SendStickers,
+		SendGifs:          rights.SendGifs,
+		SendGames:         rights.SendGames,
+		SendInline:        rights.SendInline,
+		EmbedLinks:        rights.EmbedLinks,
+		SendPolls:         rights.SendPolls,
+		ChangeInfo:        rights.ChangeInfo,
+		InviteUsers:       rights.InviteUsers,
+		PinMessages:       rights.PinMessages,
+		ManageTopics:      rights.ManageTopics,
+		SendPhotos:        rights.SendPhotos,
+		SendVideos:        rights.SendVideos,
+		SendRoundvideos:   rights.SendRoundvideos,
+		SendAudios:        rights.SendAudios,
+		SendVoices:        rights.SendVoices,
+		SendDocs:          rights.SendDocs,
+		SendPlain:         rights.SendPlain,
+		EditRank:          rights.EditRank,
+		SendReactions:     rights.SendReactions,
+		ManageLinkedPeers: rights.ManageLinkedPeers,
+		UntilDate:         rights.UntilDate,
 	}
 }
 

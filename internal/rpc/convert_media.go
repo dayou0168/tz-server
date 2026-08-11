@@ -27,6 +27,10 @@ func tgMessageMedia(m *domain.MessageMedia) tg.MessageMediaClass {
 		if m.TTLSeconds > 0 {
 			out.TTLSeconds = m.TTLSeconds
 		}
+		if m.LivePhotoVideo != nil {
+			out.LivePhoto = true
+			out.SetVideo(tgDocument(*m.LivePhotoVideo))
+		}
 		return out
 	case domain.MessageMediaKindDocument:
 		nopremium := m.Nopremium
@@ -131,6 +135,36 @@ func tgMessageMedia(m *domain.MessageMedia) tg.MessageMediaClass {
 			return &tg.MessageMediaEmpty{}
 		}
 		return tgWebPageMedia(*m.WebPage)
+	case domain.MessageMediaKindGiveaway:
+		if m.Giveaway == nil {
+			return &tg.MessageMediaEmpty{}
+		}
+		out := &tg.MessageMediaGiveaway{
+			OnlyNewSubscribers: m.Giveaway.OnlyNewSubscribers,
+			WinnersAreVisible:  m.Giveaway.WinnersAreVisible,
+			Channels:           append([]int64(nil), m.Giveaway.Channels...),
+			Quantity:           m.Giveaway.Quantity,
+			UntilDate:          m.Giveaway.UntilDate,
+		}
+		if m.Giveaway.CountriesISO2 != nil {
+			out.SetCountriesISO2(append([]string(nil), m.Giveaway.CountriesISO2...))
+		}
+		if m.Giveaway.PrizeDescription != "" {
+			out.SetPrizeDescription(m.Giveaway.PrizeDescription)
+		}
+		out.SetStars(m.Giveaway.Stars)
+		return out
+	case domain.MessageMediaKindInvoice:
+		if m.Invoice == nil || !m.Invoice.Valid() {
+			return &tg.MessageMediaEmpty{}
+		}
+		return &tg.MessageMediaInvoice{
+			Title:       m.Invoice.Title,
+			Description: m.Invoice.Description,
+			Currency:    domain.PremiumCurrencyStars,
+			TotalAmount: m.Invoice.AmountStars,
+			StartParam:  m.Invoice.StartParam,
+		}
 	default:
 		return &tg.MessageMediaEmpty{}
 	}

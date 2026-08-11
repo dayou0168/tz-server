@@ -1,19 +1,20 @@
-# TZ/gramsrv 服务端 1.0.5
+# TZ/gramsrv 服务端 1.0.6
 
-`gramsrv` 是 TZ 1.0.5 的服务端，使用 Go 实现 MTProto 接入、聊天与同步、媒体、管理后台和内嵌通话基础设施。它是独立的非官方 Telegram-like backend，与 Telegram 官方及其团队没有关联。
+`gramsrv` 是 TZ 1.0.6 的服务端，使用 Go 实现 MTProto 接入、聊天与同步、媒体、管理后台和内嵌通话基础设施。它是独立的非官方 Telegram-like backend，与 Telegram 官方及其团队没有关联。
 
-[v1.0.5 Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.5) · [宝塔 Compose 一键安装](deploy/compose/BAOTA_INSTALL.zh-CN.md) · [中文完整安装教程](docs/installation.zh-CN.md) · [升级与回滚](docs/upgrade-rollback.zh-CN.md) · [English README](README.md) · [更新日志](CHANGELOG.md)
+[v1.0.6 Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.6) · [宝塔 Compose 一键安装](deploy/compose/BAOTA_INSTALL.zh-CN.md) · [中文完整安装教程](docs/installation.zh-CN.md) · [升级与回滚](docs/upgrade-rollback.zh-CN.md) · [English README](README.md) · [更新日志](CHANGELOG.md)
 
 ## 下载前先看
 
-当前正式版本是 `v1.0.5`。Release 页面中的文件用途不同：
+当前正式版本是 `v1.0.6`。Release 页面中的文件用途不同：
+[English README](README.md) · [官网](https://telesrv.net) · [OwpenGram 客户端](https://owpengram.org/) · [讨论群](https://t.me/telesrv_chat) · [频道](https://t.me/telesrv)
 
 | Release 项目 | 正确含义 |
 |---|---|
-| `tz-server-1.0.5-linux-amd64.tar.gz` | 已编译的 Linux amd64 服务端安装包，不是源码 |
-| `gramsrv-official-seed-1.0.5.tar.gz` | 官方 Reaction + 贴纸素材包；内容复用并校验自 1.0.2 seed |
-| `ghcr.io/dayou0168/tz-server:1.0.5` | 宝塔使用的 PostgreSQL、Redis、Core、Admin 全容器镜像 |
-| `ghcr.io/dayou0168/tz-server:core-1.0.5` | 面向外置 PostgreSQL/Redis 的精简核心镜像 |
+| `tz-server-1.0.6-linux-amd64.tar.gz` | 已编译的 Linux amd64 服务端安装包，不是源码 |
+| `gramsrv-official-seed-1.0.6.tar.gz` | 官方 Reaction + 贴纸素材包；内容复用并校验自 1.0.2 seed |
+| `ghcr.io/dayou0168/tz-server:1.0.6` | 宝塔使用的 PostgreSQL、Redis、Core、Admin 全容器镜像 |
+| `ghcr.io/dayou0168/tz-server:core-1.0.6` | 面向外置 PostgreSQL/Redis 的精简核心镜像 |
 | `SHA256SUMS.txt` | 同时校验上述两个必须一起下载的独立文件 |
 | `Source code (zip)` / `Source code (tar.gz)` | GitHub 自动生成的源码快照，不是 Linux 安装包 |
 
@@ -25,15 +26,26 @@ seed 负责初始化 Reaction/贴纸 catalog 与素材；聊天中上传或产�
 
 | 项目 | 当前文档事实 |
 |---|---|
-| 服务端版本 | `1.0.5` |
+| 服务端版本 | `1.0.6` |
 | 权威仓库 | `dayou0168/tz-server` |
 | 默认分支 | `main` |
 | 协议基线 | canonical Layer 228，exact Layer 225-228 compatibility profiles |
-| 数据库 schema | 最新 migration `0096` |
-| 匹配客户端 | `dayou0168/tz-desktop` 1.0.4，以及 `tz-android`、`tz-ios` 1.0.5 |
-| 发布状态 | `v1.0.5` 由 GitHub Actions 构建发布，资产与 SHA256 见 [`v1.0.5` Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.5) |
+| 数据库 schema | 最新 migration `0179` |
+| 匹配客户端 | canonical Layer 228，客户端精确兼容层 225-228；本次服务端同步不要求重新编译客户端 |
+| 发布状态 | `v1.0.6` 由 GitHub Actions 构建发布，资产与 SHA256 见 [`v1.0.6` Release](https://github.com/dayou0168/tz-server/releases/tag/v1.0.6) |
 
 本仓库包含服务端源码、已构建的 Admin Web 静态资源，以及 Git 跟踪的 1.0.2 锁定官方 seed 原包；Release 同时提供独立 seed 资产。仓库不包含生产凭据、私钥、完整邀请 hash 或 Telegram session。
+## 客户端生态
+
+`gramsrv` 是这一套生态里的 server 侧实现，而客户端项目会让自建
+Telegram-compatible 网络更容易被真实用户体验和验证。
+
+我们也推荐关注 [OwpenGram](https://owpengram.org/)。它是一个支持多服务器的
+Telegram-style 客户端项目，可以在官方网络、私有自建服务器和社区节点之间切换。
+OwpenGram 内置了对 `gramsrv` server 的兼容支持，适合希望用同一个客户端连接多个
+Telegram-compatible server 的用户。
+
+## 项目特性
 
 ## 组件
 
@@ -61,6 +73,26 @@ seed 负责初始化 Reaction/贴纸 catalog 与素材；聊天中上传或产�
 | 发送方信息 | Admin 列表与 XLSX 展示发送方昵称和 `username`，便于同名账号辨识 |
 | 富预览与头像隐私 | 站内邀请链接和 username 链接生成富预览；头像读取遵循隐私规则，非法或无权访问时受控返回 |
 | 内嵌 TURN/SFU | 默认提供 TURN/STUN 和群通话 SFU building blocks；群语音媒体 E2E 仍列为未完成验证范围 |
+| 状态 | 功能 | 当前已实现 |
+|---|---|---|
+| ✅ | MTProto server 接入层 | TCP transport、RSA key exchange、auth key、加密 session、salt、ack/resend、bad message、RPC dispatch、canonical Layer 228，以及 sparse exact Layer 225-228 compatibility profiles。 |
+| ✅ | 登录与账号 | 开发验证码登录、sign-in、sign-up、log-out、授权设备、账号设置、SRP/password 状态、email/passkey 相关路径。 |
+| ✅ | 用户与联系人 | 用户资料、username、头像、联系人导入/搜索、block/privacy 状态、presence、last seen。 |
+| ✅ | 会话与同步 | dialog list、置顶、手动未读、folders/filters、草稿、read boundary、durable updates、在线 fan-out、离线 difference 恢复。 |
+| ✅ | Chatlists 与公开链接 | 聊天文件夹分享、chatlist invite links、加入/导入流程、撤销邀请处理、公开 username 落地页，以及统一公开链接落地页。 |
+| ✅ | 私聊消息 | send、history、read receipts、edit、delete、forward、reply、富文本实体、媒体/相册消息、reactions、scheduled/TTL 相关路径。 |
+| ✅ | 富文本消息 | Telegram Desktop rich text message、富文本内容转换、send/edit/scheduled 流程、dialog/history 投影，以及 memory/PostgreSQL 持久化。 |
+| ✅ | AI 输入框与 ChatBot | 输入框改写/润色、默认和自定义 tone、addstyle 预览、本地与外部 provider 链、流式 `@ChatBot` 草稿回复、Business AI 回复钩子。 |
+| ✅ | 消息翻译 | Telegram `messages.translateText`、provider-backed 批量翻译、peer 语言设置、单账号限流，以及默认不记录正文的日志策略。 |
+| ✅ | 超级群与频道 | create、join、leave、邀请链接、成员、管理员、forum topics、关联讨论组 guest 访问、history、send/edit/delete/read、reactions、公开搜索和预览。 |
+| ✅ | 媒体与文件 | upload、download、本地 blob 存储、照片、文档、缩略图、规范 GIFv 转换、外链媒体抓取、网页预览、地图缩略图缓存、用户/频道头像。 |
+| ✅ | Stickers 与 Reactions | sticker/reaction catalog、seed 支持、saved GIFs、recent reactions、top reactions、default reactions、reaction moderation 相关路径。 |
+| ✅ | Gifts 与 Stars | 动态 star gift catalog、后台导入、收藏品/唯一礼物升级流程、预付升级跟踪，以及本地 stars ledger 基础。 |
+| ✅ | Stars 购买 Premium | 内置 `@premiumbot`、Layer 228 自购/赠送 invoice、原子 Stars 结算、到期 entitlement、退款，以及 Bot API `giftPremiumSubscription`。详见 [docs/premium-stars.md](docs/premium-stars.md)。 |
+| ✅ | Bots 与 Mini Apps | bot 服务基础、callbacks、inline helpers、webview/mini-app 路径、适配 `python-telegram-bot` 等库的最小 Bot API gateway、持久化 `getUpdates` 投递队列和 demo 工具。 |
+| ✅ | 通话与直播 | 私聊通话信令基础、group call 状态、RTMP live stream、定时视频通话、频道 `join_as` 身份、SFU/TURN building blocks、liveness 与 expiry worker。 |
+| ✅ | 管理与运维 | Admin API/UI backend、PostgreSQL migrations、Redis 易失态、retention workers、pprof/debug hooks、load-test helpers。 |
+| ✅ | Desktop、Android、iOS 与 Web 兼容 | Telegram Desktop 是第一目标，Android、iOS 与 Web 兼容路径也由同一套 server 持续覆盖。 |
 
 完整变化见 [CHANGELOG.md](CHANGELOG.md)。Admin API 的冻结契约见 [docs/tz-admin-api-v1.md](docs/tz-admin-api-v1.md)。
 

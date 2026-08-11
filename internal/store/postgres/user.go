@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -96,11 +97,28 @@ func (s *UserStore) ByUsername(ctx context.Context, username string) (domain.Use
 	row, err := s.q.GetUserByUsername(ctx, username)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.User{}, false, nil
+			// The scalar users.username column only holds the editable slot, so a
+			// collectible username resolves through the registry instead. This is a
+			// fallback rather than the primary path: the fast lookup above stays
+			// untouched for every pre-existing username.
+			return s.byCollectibleUsername(ctx, strings.ToLower(username))
 		}
 		return domain.User{}, false, fmt.Errorf("get user by username: %w", err)
 	}
 	return userFromModel(row), true, nil
+}
+
+// byCollectibleUsername resolves an active collectible username to its holder.
+// An inactive (client-hidden) name stays occupied but must not resolve.
+func (s *UserStore) byCollectibleUsername(ctx context.Context, usernameLower string) (domain.User, bool, error) {
+	owner, found, err := getPeerUsernameOwner(ctx, s.db, usernameLower, false)
+	if err != nil {
+		return domain.User{}, false, fmt.Errorf("get user by collectible username: %w", err)
+	}
+	if !found || !owner.collectible || !owner.active || owner.peerType != peerUsernameTypeUser {
+		return domain.User{}, false, nil
+	}
+	return s.ByID(ctx, owner.peerID)
 }
 
 func (s *UserStore) CheckUsername(ctx context.Context, userID int64, username string) (bool, error) {
@@ -134,27 +152,30 @@ func (s *UserStore) Search(ctx context.Context, currentUserID int64, query, phon
 		Results:   make([]domain.User, 0, len(rows)),
 	}
 	for _, row := range rows {
+		collectible := mustDecodeEmojiStatusCollectible(row.EmojiStatusCollectibleID, row.EmojiStatusCollectible)
 		u := domain.User{
-			ID:                    row.ID,
-			AccessHash:            row.AccessHash,
-			Phone:                 row.Phone,
-			FirstName:             row.FirstName,
-			LastName:              row.LastName,
-			About:                 row.About,
-			Username:              row.Username,
-			CountryCode:           row.CountryCode,
-			Verified:              row.Verified,
-			Support:               row.Support,
-			Bot:                   row.IsBot,
-			BotInfoVersion:        int(row.BotInfoVersion),
-			PremiumUntil:          premiumUntilFromModel(row.PremiumExpiresAt),
-			EmojiStatusDocumentID: row.EmojiStatusDocumentID,
-			EmojiStatusUntil:      int(row.EmojiStatusUntil),
-			Color:                 peerColorFromModel(row.ColorSet, row.Color, row.ColorBackgroundEmojiID),
-			ProfileColor:          peerColorFromModel(row.ProfileColorSet, row.ProfileColor, row.ProfileColorBackgroundEmojiID),
-			LastSeenAt:            int(row.LastSeenAt),
-			Contact:               row.Contact,
-			Mutual:                row.Mutual,
+			ID:                     row.ID,
+			AccessHash:             row.AccessHash,
+			Phone:                  row.Phone,
+			FirstName:              row.FirstName,
+			LastName:               row.LastName,
+			About:                  row.About,
+			Username:               row.Username,
+			CountryCode:            row.CountryCode,
+			Verified:               row.Verified,
+			Support:                row.Support,
+			Bot:                    row.IsBot,
+			BotInfoVersion:         int(row.BotInfoVersion),
+			PremiumUntil:           premiumUntilFromModel(row.PremiumExpiresAt),
+			EmojiStatusDocumentID:  row.EmojiStatusDocumentID,
+			EmojiStatusUntil:       int(row.EmojiStatusUntil),
+			EmojiStatusCollectible: collectible,
+			Color:                  peerColorFromModel(row.ColorSet, row.Color, row.ColorBackgroundEmojiID),
+			ProfileColor:           peerColorFromModel(row.ProfileColorSet, row.ProfileColor, row.ProfileColorBackgroundEmojiID),
+			LinkedCommunityID:      row.LinkedCommunityID,
+			LastSeenAt:             int(row.LastSeenAt),
+			Contact:                row.Contact,
+			Mutual:                 row.Mutual,
 		}
 		if row.Contact {
 			out.MyResults = append(out.MyResults, u)
@@ -200,13 +221,13 @@ func (s *UserStore) UpdateUsername(ctx context.Context, userID int64, username s
 	}()
 	qtx := s.q.WithTx(tx)
 	var lockedUserID int64
-	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&lockedUserID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, userID).Scan(&lockedUserID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.User{}, domain.ErrUsernameNotOccupied
 		}
 		return domain.User{}, fmt.Errorf("lock user for username update: %w", err)
 	}
-	if err := replacePeerUsernameTx(ctx, tx, peerUsernameTypeUser, userID, usernameLower); err != nil {
+	if err := replacePeerUsernameTx(ctx, tx, peerUsernameTypeUser, userID, username, usernameLower); err != nil {
 		return domain.User{}, err
 	}
 	row, err := qtx.UpdateUserUsername(ctx, sqlcgen.UpdateUserUsernameParams{
@@ -226,6 +247,23 @@ func (s *UserStore) UpdateUsername(ctx context.Context, userID int64, username s
 		return domain.User{}, fmt.Errorf("commit update user username: %w", err)
 	}
 	committed = true
+	return userFromModel(row), nil
+}
+
+// UpdatePhone is the non-PTS admin profile write. updateUserPhone has no
+// pts/pts_count, so this path relies on the users phone unique index without
+// manufacturing a durable difference event.
+func (s *UserStore) UpdatePhone(ctx context.Context, userID int64, phone string) (domain.User, error) {
+	row, err := s.q.UpdateUserPhone(ctx, sqlcgen.UpdateUserPhoneParams{ID: userID, Phone: phone})
+	if err != nil {
+		if isUniqueConstraint(err, "users_phone_unique_idx") {
+			return domain.User{}, domain.ErrPhoneNumberOccupied
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.User{}, domain.ErrUserNotFound
+		}
+		return domain.User{}, fmt.Errorf("update user phone: %w", err)
+	}
 	return userFromModel(row), nil
 }
 
@@ -276,7 +314,7 @@ func (s *UserStore) Create(ctx context.Context, u domain.User) (domain.User, err
 	}
 	usernameLower := strings.ToLower(row.Username)
 	if usernameLower != "" {
-		if err := replacePeerUsernameTx(ctx, tx, peerUsernameTypeUser, row.ID, usernameLower); err != nil {
+		if err := replacePeerUsernameTx(ctx, tx, peerUsernameTypeUser, row.ID, row.Username, usernameLower); err != nil {
 			return domain.User{}, err
 		}
 	}
@@ -317,6 +355,141 @@ func (s *UserStore) SetVerified(ctx context.Context, userID int64, verified bool
 	return userFromModel(row), nil
 }
 
+// SetSupport 设置/取消用户的 support 标记（官方客服账号）。
+func (s *UserStore) SetSupport(ctx context.Context, userID int64, support bool) (domain.User, error) {
+	row, err := s.q.SetUserSupport(ctx, sqlcgen.SetUserSupportParams{
+		ID:      userID,
+		Support: support,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.User{}, domain.ErrUserNotFound
+		}
+		return domain.User{}, fmt.Errorf("set user support: %w", err)
+	}
+	return userFromModel(row), nil
+}
+
+// SetScamFake 设置/取消用户的 scam 与 fake 标记（bot 复用同一路径）。
+func (s *UserStore) SetScamFake(ctx context.Context, userID int64, scam, fake bool) (domain.User, error) {
+	if scam && fake {
+		return domain.User{}, domain.ErrPeerModerationFlagsInvalid
+	}
+	beginner, ok := s.db.(txBeginner)
+	if !ok {
+		return domain.User{}, fmt.Errorf("set user scam/fake: db does not support transactions")
+	}
+	tx, err := beginner.Begin(ctx)
+	if err != nil {
+		return domain.User{}, fmt.Errorf("begin set user scam/fake: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	qtx := s.q.WithTx(tx)
+
+	var currentScam, currentFake bool
+	if err := tx.QueryRow(ctx, `
+SELECT scam, fake
+FROM users
+WHERE id = $1
+FOR UPDATE`, userID).Scan(&currentScam, &currentFake); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.User{}, domain.ErrUserNotFound
+		}
+		return domain.User{}, fmt.Errorf("lock user scam/fake: %w", err)
+	}
+	if currentScam == scam && currentFake == fake {
+		row, err := qtx.GetUserByID(ctx, userID)
+		if err != nil {
+			return domain.User{}, fmt.Errorf("reload unchanged user scam/fake: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return domain.User{}, fmt.Errorf("commit unchanged user scam/fake: %w", err)
+		}
+		committed = true
+		return userFromModel(row), nil
+	}
+
+	row, err := qtx.SetUserScamFake(ctx, sqlcgen.SetUserScamFakeParams{
+		ID:   userID,
+		Scam: scam,
+		Fake: fake,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.User{}, domain.ErrUserNotFound
+		}
+		return domain.User{}, fmt.Errorf("set user scam/fake: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.User{}, fmt.Errorf("commit user scam/fake: %w", err)
+	}
+	committed = true
+	return userFromModel(row), nil
+}
+
+const maxModerationFlagAudience = 4096
+
+// ModerationFlagAudience returns the bounded set of accounts that can already
+// observe the target through a direct contact or private dialog. It is used
+// only for best-effort, non-PTS updateUser fanout after the authoritative flag
+// mutation commits.
+func (s *UserStore) ModerationFlagAudience(ctx context.Context, userID int64, limit int) ([]int64, error) {
+	if limit > maxModerationFlagAudience {
+		limit = maxModerationFlagAudience
+	}
+	return moderationFlagAudience(ctx, s.db, userID, limit)
+}
+
+func moderationFlagAudience(ctx context.Context, db sqlcgen.DBTX, userID int64, limit int) ([]int64, error) {
+	if userID <= 0 || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := db.Query(ctx, `
+SELECT picked.user_id
+FROM (
+  SELECT candidates.user_id
+  FROM (
+    SELECT $1::bigint AS user_id, 0 AS priority, 2147483647::bigint AS activity
+    UNION ALL
+    SELECT contact_user_id, 1, 0 FROM contacts WHERE user_id = $1
+    UNION ALL
+    SELECT user_id, 1, 0 FROM contacts WHERE contact_user_id = $1
+    UNION ALL
+    SELECT peer_id, 2, top_message_date FROM dialogs WHERE user_id = $1 AND peer_type = 'user'
+    UNION ALL
+    SELECT user_id, 2, top_message_date FROM dialogs WHERE peer_type = 'user' AND peer_id = $1
+  ) candidates
+  JOIN users u ON u.id = candidates.user_id AND u.deleted_at IS NULL
+  GROUP BY candidates.user_id
+  ORDER BY min(candidates.priority), max(candidates.activity) DESC, candidates.user_id
+  LIMIT $2
+) picked
+ORDER BY picked.user_id`, userID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list moderation flag audience: %w", err)
+	}
+	defer rows.Close()
+	out := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan moderation flag audience: %w", err)
+		}
+		if id != 0 {
+			out = append(out, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate moderation flag audience: %w", err)
+	}
+	return out, nil
+}
+
 // SweepExpiredPremium 清空到期会员行并返回清理后的用户。
 func (s *UserStore) SweepExpiredPremium(ctx context.Context, now int64, limit int) ([]domain.User, error) {
 	if limit <= 0 {
@@ -336,20 +509,108 @@ func (s *UserStore) SweepExpiredPremium(ctx context.Context, now int64, limit in
 	return out, nil
 }
 
-// UpdateEmojiStatus 更新用户自定义 emoji status（documentID=0 表示清除）。
-func (s *UserStore) UpdateEmojiStatus(ctx context.Context, userID int64, documentID int64, until int) (domain.User, error) {
-	row, err := s.q.UpdateUserEmojiStatus(ctx, sqlcgen.UpdateUserEmojiStatusParams{
-		ID:                    userID,
-		EmojiStatusDocumentID: documentID,
-		EmojiStatusUntil:      int64(until),
-	})
+// UpdateEmojiStatus atomically replaces the complete emoji-status snapshot.
+func (s *UserStore) UpdateEmojiStatus(ctx context.Context, userID int64, status domain.UserEmojiStatus) (domain.User, error) {
+	collectibleJSON, collectibleID, err := encodeEmojiStatusCollectible(status)
+	if err != nil {
+		return domain.User{}, err
+	}
+	params := sqlcgen.UpdateUserEmojiStatusParams{
+		ID:                       userID,
+		EmojiStatusDocumentID:    status.DocumentID,
+		EmojiStatusUntil:         int64(status.Until),
+		EmojiStatusCollectibleID: collectibleID,
+		EmojiStatusCollectible:   collectibleJSON,
+	}
+	var row sqlcgen.User
+	if status.Collectible.Empty() {
+		row, err = updateEmojiStatusRow(ctx, s.db, s.q, userID, status, params)
+	} else {
+		// Serialize selection against transfer/export/burn. RPC-level ownership
+		// checks are advisory; this lock is the write-boundary invariant that
+		// prevents a concurrent lifecycle commit from leaving a non-owned gift
+		// installed after its invalidation trigger already ran.
+		err = withTx(ctx, s.db, "update collectible emoji status", func(tx pgx.Tx) error {
+			row, err = updateEmojiStatusRow(ctx, tx, sqlcgen.New(tx), userID, status, params)
+			return err
+		})
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.User{}, domain.ErrUserNotFound
 		}
+		if errors.Is(err, domain.ErrStarGiftCollectibleInvalid) {
+			return domain.User{}, err
+		}
 		return domain.User{}, fmt.Errorf("update user emoji status: %w", err)
 	}
 	return userFromModel(row), nil
+}
+
+// UpdateEmojiStatusWithEvent commits the user snapshot, allocated pts event
+// and dispatch outbox row as one aggregate transaction. This is the production
+// boundary used by account.updateEmojiStatus; no success can expose a users
+// row whose change is absent from updates.getDifference.
+func (s *UserStore) UpdateEmojiStatusWithEvent(ctx context.Context, userID int64, status domain.UserEmojiStatus, event domain.UpdateEvent, excludeAuthKeyID [8]byte, excludeSessionID int64) (domain.User, domain.UpdateEvent, error) {
+	collectibleJSON, collectibleID, err := encodeEmojiStatusCollectible(status)
+	if err != nil {
+		return domain.User{}, domain.UpdateEvent{}, err
+	}
+	if event.Type != domain.UpdateEventUserEmojiStatus || event.EmojiStatus != status ||
+		event.Peer != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) {
+		return domain.User{}, domain.UpdateEvent{}, domain.ErrStarGiftCollectibleInvalid
+	}
+	params := sqlcgen.UpdateUserEmojiStatusParams{
+		ID:                       userID,
+		EmojiStatusDocumentID:    status.DocumentID,
+		EmojiStatusUntil:         int64(status.Until),
+		EmojiStatusCollectibleID: collectibleID,
+		EmojiStatusCollectible:   collectibleJSON,
+	}
+	var row sqlcgen.User
+	err = withTx(ctx, s.db, "update emoji status with event", func(tx pgx.Tx) error {
+		row, err = updateEmojiStatusRow(ctx, tx, sqlcgen.New(tx), userID, status, params)
+		if err != nil {
+			return err
+		}
+		event, err = NewUpdateEventStore(tx).AppendAllocatedWithDispatch(
+			ctx, userID, event, excludeAuthKeyID, excludeSessionID,
+		)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.User{}, domain.UpdateEvent{}, domain.ErrUserNotFound
+		}
+		if errors.Is(err, domain.ErrStarGiftCollectibleInvalid) {
+			return domain.User{}, domain.UpdateEvent{}, err
+		}
+		return domain.User{}, domain.UpdateEvent{}, fmt.Errorf("update user emoji status with event: %w", err)
+	}
+	return userFromModel(row), event, nil
+}
+
+func updateEmojiStatusRow(ctx context.Context, db sqlcgen.DBTX, q *sqlcgen.Queries, userID int64, status domain.UserEmojiStatus, params sqlcgen.UpdateUserEmojiStatusParams) (sqlcgen.User, error) {
+	if !status.Collectible.Empty() {
+		var lockedID int64
+		if err := db.QueryRow(ctx, `
+SELECT id FROM unique_star_gifts WHERE id=$1 FOR UPDATE`, status.Collectible.CollectibleID).Scan(&lockedID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return sqlcgen.User{}, domain.ErrStarGiftCollectibleInvalid
+			}
+			return sqlcgen.User{}, err
+		}
+		gift, found, err := NewStarGiftStore(db).UniqueByID(ctx, lockedID)
+		if err != nil {
+			return sqlcgen.User{}, err
+		}
+		expected, valid := domain.CollectibleEmojiStatus(gift)
+		if !found || !valid || gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) ||
+			gift.Burned || gift.OwnerAddress != "" || expected != status.Collectible {
+			return sqlcgen.User{}, domain.ErrStarGiftCollectibleInvalid
+		}
+	}
+	return q.UpdateUserEmojiStatus(ctx, params)
 }
 
 // UpdateBirthday 更新用户生日（零值 Birthday 表示清除）。
@@ -444,28 +705,75 @@ func escapeLike(s string) string {
 }
 
 func userFromModel(r sqlcgen.User) domain.User {
-	return domain.User{
-		ID:                    r.ID,
-		AccessHash:            r.AccessHash,
-		Phone:                 r.Phone,
-		FirstName:             r.FirstName,
-		LastName:              r.LastName,
-		About:                 r.About,
-		Username:              r.Username,
-		CountryCode:           r.CountryCode,
-		Verified:              r.Verified,
-		Support:               r.Support,
-		Bot:                   r.IsBot,
-		BotInfoVersion:        int(r.BotInfoVersion),
-		PremiumUntil:          premiumUntilFromModel(r.PremiumExpiresAt),
-		EmojiStatusDocumentID: r.EmojiStatusDocumentID,
-		EmojiStatusUntil:      int(r.EmojiStatusUntil),
-		Birthday:              domain.Birthday{Day: int(r.BirthdayDay), Month: int(r.BirthdayMonth), Year: int(r.BirthdayYear)},
-		PersonalChannelID:     r.PersonalChannelID,
-		Color:                 peerColorFromModel(r.ColorSet, r.Color, r.ColorBackgroundEmojiID),
-		ProfileColor:          peerColorFromModel(r.ProfileColorSet, r.ProfileColor, r.ProfileColorBackgroundEmojiID),
-		LastSeenAt:            int(r.LastSeenAt),
+	collectible := mustDecodeEmojiStatusCollectible(r.EmojiStatusCollectibleID, r.EmojiStatusCollectible)
+	u := domain.User{
+		ID:                     r.ID,
+		AccessHash:             r.AccessHash,
+		Phone:                  r.Phone,
+		FirstName:              r.FirstName,
+		LastName:               r.LastName,
+		About:                  r.About,
+		Username:               r.Username,
+		CountryCode:            r.CountryCode,
+		Verified:               r.Verified,
+		Scam:                   r.Scam,
+		Fake:                   r.Fake,
+		Support:                r.Support,
+		Bot:                    r.IsBot,
+		BotInfoVersion:         int(r.BotInfoVersion),
+		PremiumUntil:           premiumUntilFromModel(r.PremiumExpiresAt),
+		EmojiStatusDocumentID:  r.EmojiStatusDocumentID,
+		EmojiStatusUntil:       int(r.EmojiStatusUntil),
+		EmojiStatusCollectible: collectible,
+		Birthday:               domain.Birthday{Day: int(r.BirthdayDay), Month: int(r.BirthdayMonth), Year: int(r.BirthdayYear)},
+		PersonalChannelID:      r.PersonalChannelID,
+		LinkedCommunityID:      r.LinkedCommunityID,
+		Color:                  peerColorFromModel(r.ColorSet, r.Color, r.ColorBackgroundEmojiID),
+		ProfileColor:           peerColorFromModel(r.ProfileColorSet, r.ProfileColor, r.ProfileColorBackgroundEmojiID),
+		LastSeenAt:             int(r.LastSeenAt),
+		Deleted:                r.DeletedAt.Valid,
+		DeletionSource:         domain.AccountDeletionSource(r.DeletionSource),
+		DeletionReason:         r.DeletionReason,
+		CreatedAt:              r.CreatedAt.Time,
+		AccountDeleteAt:        r.AccountDeleteAt.Time,
 	}
+	if r.DeletedAt.Valid {
+		u.DeletedAt = r.DeletedAt.Time.Unix()
+		return u.DeletedTombstone()
+	}
+	return u
+}
+
+func encodeEmojiStatusCollectible(status domain.UserEmojiStatus) ([]byte, *int64, error) {
+	if !status.Valid() {
+		return nil, nil, domain.ErrStarGiftCollectibleInvalid
+	}
+	if status.Collectible.Empty() {
+		return []byte(`{}`), nil, nil
+	}
+	raw, err := json.Marshal(status.Collectible)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode collectible emoji status: %w", err)
+	}
+	id := status.Collectible.CollectibleID
+	return raw, &id, nil
+}
+
+func mustDecodeEmojiStatusCollectible(id *int64, raw []byte) domain.EmojiStatusCollectible {
+	var collectible domain.EmojiStatusCollectible
+	if err := json.Unmarshal(raw, &collectible); err != nil {
+		panic(fmt.Sprintf("invalid users.emoji_status_collectible JSON: %v", err))
+	}
+	if id == nil {
+		if !collectible.Empty() {
+			panic("users emoji-status invariant: snapshot exists without collectible id")
+		}
+		return domain.EmojiStatusCollectible{}
+	}
+	if !collectible.Valid() || collectible.CollectibleID != *id {
+		panic("users emoji-status invariant: incomplete or mismatched collectible snapshot")
+	}
+	return collectible
 }
 
 func peerColorFromModel(hasColor bool, color int32, backgroundEmojiID int64) domain.PeerColor {

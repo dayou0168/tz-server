@@ -3,10 +3,13 @@ package rpc
 import (
 	"context"
 	"errors"
-	"github.com/iamxvbaba/td/tg"
+	"sort"
 	"strings"
-	"telesrv/internal/domain"
 	"unicode/utf8"
+
+	"github.com/iamxvbaba/td/tg"
+
+	"telesrv/internal/domain"
 )
 
 func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSendMessageRequest) (tg.UpdatesClass, error) {
@@ -63,12 +66,45 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
 		sendErr = internalErr()
 		return nil, sendErr
 	}
-	// 频道私信(monoforum):仅当 reply_to 带 monoforum_peer_id 时走专用发送路径(普通发送恒不带,
-	// 故此 gate 对普通发送零额外成本)。peer 解析为 monoforum 频道时按订阅者子会话发送。
-	if monoforumReplyPresent(req.ReplyTo) {
-		savedPeer, valid := r.monoforumReplyTargetPeer(userID, req.ReplyTo)
-		if !valid || savedPeer.Type != domain.PeerTypeUser || savedPeer.ID == 0 {
-			sendErr = replyToMonoforumPeerInvalidErr()
+	// 自动实体必须在普通/频道/monoforum 分流前完成，保证所有文本写路径持久化同一份
+	// 服务端补全结果。指纹仍基于原始请求，派生实体不改变 random_id 幂等语义。
+	entities := req.Entities
+	if req.RichMessage == nil {
+		entities = r.augmentAutoEntities(req.Message, entities)
+	}
+	suggestedInput, hasSuggestedPost := req.GetSuggestedPost()
+	// monoforum 普通用户发送不带 reply_to，saved_peer 必须由服务端推导为自己；管理员回复才必须
+	// 显式携带 monoforum_peer_id。仅凭 reply_to 判路由会把用户请求误送进普通 megagroup 路径。
+	var mono domain.Channel
+	var monoforum, monoforumAdmin bool
+	if peer.Type == domain.PeerTypeChannel && r.deps.Channels != nil {
+		mono, monoforumAdmin, err = r.deps.Channels.ResolveMonoforumSend(ctx, userID, peer.ID)
+		switch {
+		case err == nil:
+			monoforum = true
+		case !errors.Is(err, domain.ErrChannelInvalid):
+			sendErr = internalErr()
+			return nil, sendErr
+		}
+	}
+	if hasSuggestedPost && !monoforum {
+		sendErr = suggestedPostPeerInvalidErr()
+		return nil, sendErr
+	}
+	if monoforum {
+		suggestedPost, suggestedErr := domainSuggestedPost(suggestedInput, hasSuggestedPost)
+		if suggestedErr != nil {
+			sendErr = suggestedErr
+			return nil, sendErr
+		}
+		savedPeer, err := r.monoforumSavedPeerForSender(userID, monoforumAdmin, req.ReplyTo)
+		if err != nil {
+			sendErr = err
+			return nil, sendErr
+		}
+		replyTo, err := r.monoforumMessageReplyFromInput(ctx, userID, peer, req.ReplyTo)
+		if err != nil {
+			sendErr = err
 			return nil, sendErr
 		}
 		replay, err := r.lookupChannelSendReplay(ctx, userID, peer.ID, savedPeer, req.RandomID, idempotencyFingerprint)
@@ -78,6 +114,9 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
 		}
 		if replay.found {
 			duplicate = true
+			if req.ClearDraft {
+				r.clearDraftAfterSend(ctx, userID, peer, replyTo)
+			}
 			return r.monoforumSendUpdates(ctx, userID, replay.channel.Channel, savedPeer, replay.channel), nil
 		}
 		if err := r.checkSendRateLimit(ctx, userID, 1); err != nil {
@@ -89,7 +128,20 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
 			sendErr = err
 			return nil, sendErr
 		}
-		updates, err := r.sendMonoforumMessage(ctx, userID, checkedPeer, req, idempotencyFingerprint, replay.checked)
+		updates, err := r.sendMonoforumMessage(ctx, userID, checkedPeer, mono, monoforumAdmin, domain.SendMonoforumMessageRequest{
+			SavedPeer:              savedPeer,
+			RandomID:               req.RandomID,
+			IdempotencyFingerprint: idempotencyFingerprint,
+			IdempotencyPreflighted: replay.checked,
+			Message:                req.Message,
+			Entities:               domainMessageEntities(entities),
+			ReplyTo:                replyTo,
+			Silent:                 req.Silent,
+			NoForwards:             req.Noforwards,
+			SuggestedPost:          suggestedPost,
+			AllowPaidStars:         req.AllowPaidStars,
+			ClearDraft:             req.ClearDraft,
+		})
 		if err != nil {
 			sendErr = err
 			return nil, sendErr
@@ -120,18 +172,23 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
 		sendErr = err
 		return nil, sendErr
 	}
-	// reply_markup（bot inline keyboard）：仅 bot 账号发送被接受+校验；非 bot 静默丢弃。
+	// reply_markup：bot 可发送 inline keyboard 与普通 reply keyboard/hide/force；
+	// 非 bot 静默丢弃。仅请求携带 markup 时查询 is_bot。
 	// 仅在请求携带 markup 时才查 is_bot，避免普通发送多打一次查询。
 	var replyMarkup *domain.MessageReplyMarkup
 	if req.ReplyMarkup != nil {
-		replyMarkup, err = domainReplyMarkupForSender(req.ReplyMarkup, r.userIsBot(ctx, userID))
+		replyMarkup, err = domainOutgoingReplyMarkupForSender(req.ReplyMarkup, r.userIsBot(ctx, userID))
 		if err != nil {
 			sendErr = replyMarkupErr(err)
 			return nil, sendErr
 		}
+		if err := r.validateReplyMarkupForPeer(ctx, userID, peer, replyMarkup); err != nil {
+			sendErr = err
+			return nil, sendErr
+		}
 	}
-	// rich_message（Layer 227 富文本）：解析 blocks + 内嵌媒体快照；普通消息恒 nil。
-	// Phase 1 仅认 inputRichMessage（blocks 形态），HTML/Markdown 变体返回错误。
+	// rich_message（Layer 228 富文本）：blocks、HTML、Markdown 均在边界归一为
+	// PageBlock + 内嵌媒体快照；普通消息恒 nil。
 	var richMessage *domain.MessageRichMessage
 	if req.RichMessage != nil {
 		richMessage, err = r.domainRichMessageFromInput(ctx, req.RichMessage)
@@ -140,20 +197,19 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
 			return nil, sendErr
 		}
 	}
+	if req.Message != "" && richMessage != nil {
+		sendErr = mediaInvalidErr()
+		return nil, sendErr
+	}
 	if req.Message == "" && richMessage == nil {
 		sendErr = messageEmptyErr()
 		return nil, sendErr
-	}
-	// 自动实体高亮：客户端未带 url/@mention/#hashtag/bot command 等「可自动识别」实体时，服务端
-	// 检测原文补充（官方服务端行为），否则 @username/链接等不渲染为可点蓝色。富文本走独立结构，不处理。
-	if richMessage == nil {
-		req.Entities = augmentAutoEntities(req.Message, req.Entities)
 	}
 	// 链接预览：纯文本消息（私聊或频道）含可预览 URL 且未抑制时，挂 pending 占位，异步解析回填。
 	// 富文本消息有独立媒体语义，不叠加。
 	var previewMedia *domain.MessageMedia
 	if richMessage == nil {
-		previewMedia = r.webPageMediaFromText(ctx, req.Message, req.Entities, req.NoWebpage, req.InvertMedia)
+		previewMedia = r.webPageMediaFromText(ctx, req.Message, entities, req.NoWebpage, req.InvertMedia)
 	}
 	if req.ScheduleDate != 0 && !scheduleDateIsImmediate(req.ScheduleDate, int(r.clock.Now().Unix())) {
 		updates, err := r.scheduleOutgoing(ctx, userID, peer, outgoingSend{
@@ -161,7 +217,7 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
 			idempotencyFingerprint: idempotencyFingerprint,
 			idempotencyPreflighted: replay.checked,
 			message:                req.Message,
-			entities:               req.Entities,
+			entities:               entities,
 			media:                  previewMedia,
 			silent:                 req.Silent,
 			noforwards:             req.Noforwards,
@@ -169,6 +225,7 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
 			sendAsInput:            req.SendAs,
 			clearDraft:             req.ClearDraft,
 			richMessage:            richMessage,
+			allowPaidStars:         req.AllowPaidStars,
 		}, req.ScheduleDate, req.ScheduleRepeatPeriod)
 		if err != nil {
 			sendErr = err
@@ -181,7 +238,7 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
 		idempotencyFingerprint: idempotencyFingerprint,
 		idempotencyPreflighted: replay.checked,
 		message:                req.Message,
-		entities:               req.Entities,
+		entities:               entities,
 		media:                  previewMedia,
 		silent:                 req.Silent,
 		noforwards:             req.Noforwards,
@@ -191,6 +248,7 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
 		replyMarkup:            replyMarkup,
 		richMessage:            richMessage,
 		effect:                 req.Effect,
+		allowPaidStars:         req.AllowPaidStars,
 	})
 	duplicate = dup
 	if err != nil {
@@ -201,7 +259,12 @@ func (r *Router) onMessagesSendMessage(ctx context.Context, req *tg.MessagesSend
 }
 
 func messageSendErr(err error) error {
+	var paymentRequired *domain.StarsPaymentRequiredError
 	switch {
+	case errors.As(err, &paymentRequired) && paymentRequired.Stars > 0:
+		return allowPaymentRequiredErr(paymentRequired.Stars)
+	case errors.Is(err, domain.ErrStarsInsufficient):
+		return balanceTooLowErr()
 	case errors.Is(err, domain.ErrUserFrozen):
 		return frozenMethodInvalidErr()
 	case errors.Is(err, domain.ErrReplyMessageIDInvalid):
@@ -268,7 +331,7 @@ func (r *Router) messageReplyFromInput(ctx context.Context, userID int64, peer d
 	replyPeer := peer
 	if inputPeer, ok := reply.GetReplyToPeerID(); ok {
 		parsed, err := r.checkedDomainPeerFromInputPeer(ctx, userID, inputPeer)
-		if err != nil || parsed != peer {
+		if err != nil {
 			return nil, replyMessageIDInvalidErr()
 		}
 		replyPeer = parsed
@@ -282,6 +345,19 @@ func (r *Router) messageReplyFromInput(ctx context.Context, userID int64, peer d
 	}
 	if reply.ReplyToMsgID == 0 && topMsgID == 0 {
 		return nil, replyMessageIDInvalidErr()
+	}
+	// inputReplyToMessage.reply_to_peer_id is explicitly allowed to point to a
+	// different dialog. Private-source existence is checked transactionally by
+	// MessageStore; channel sources are validated here because they live in the
+	// channel store rather than message_boxes.
+	if replyPeer.Type == domain.PeerTypeChannel && reply.ReplyToMsgID > 0 {
+		if r.deps.Channels == nil {
+			return nil, replyMessageIDInvalidErr()
+		}
+		history, err := r.deps.Channels.GetMessages(ctx, userID, replyPeer.ID, []int{reply.ReplyToMsgID})
+		if err != nil || len(history.Messages) != 1 || history.Messages[0].ID != reply.ReplyToMsgID {
+			return nil, replyMessageIDInvalidErr()
+		}
 	}
 	quoteText, _ := reply.GetQuoteText()
 	if utf8.RuneCountInString(quoteText) > maxReplyQuoteLength {
@@ -314,10 +390,8 @@ func sendMessageUnsupportedOptionErr(req *tg.MessagesSendMessageRequest) error {
 	// req.Effect 不再一律拒绝：消息特效已实现，合法性在 messageEffectInvalid 单独校验。
 	case req.AllowPaidStars < 0:
 		return starsAmountInvalidErr()
-	case req.AllowPaidStars > 0 || req.AllowPaidFloodskip:
+	case req.AllowPaidFloodskip:
 		return paymentUnsupportedErr()
-	case !req.SuggestedPost.Zero():
-		return suggestedPostPeerInvalidErr()
 	default:
 		return nil
 	}
@@ -379,9 +453,13 @@ func (r *Router) mentionedUserIDsFromMessage(ctx context.Context, currentUserID 
 		}
 	}
 	if identity != nil {
-		for _, username := range extractMentionUsernames(message, domain.MaxChannelMentionRecipients-len(out)) {
+		blocked := mentionScanBlockedSpansFromTGEntities(message, entities)
+		for _, username := range extractMentionUsernames(message, domain.MaxChannelMentionRecipients-len(out), blocked) {
 			user, found, err := identity.ResolveUsername(ctx, currentUserID, username)
 			if err != nil {
+				if isMentionResolveMiss(err) {
+					continue
+				}
 				return nil, internalErr()
 			}
 			if found {
@@ -395,14 +473,27 @@ func (r *Router) mentionedUserIDsFromMessage(ctx context.Context, currentUserID 
 	return out, nil
 }
 
-func extractMentionUsernames(message string, limit int) []string {
+func isMentionResolveMiss(err error) bool {
+	return errors.Is(err, domain.ErrUsernameInvalid) || errors.Is(err, domain.ErrUsernameNotOccupied)
+}
+
+func extractMentionUsernames(message string, limit int, blocked []byteSpan) []string {
 	if limit <= 0 || message == "" {
 		return nil
 	}
+	blocked = mergeByteSpans(append(blocked, rawURLByteSpans(message)...))
+	blockIndex := 0
 	seen := make(map[string]struct{})
 	out := make([]string, 0)
 	for i := 0; i < len(message); i++ {
 		if message[i] != '@' {
+			continue
+		}
+		for blockIndex < len(blocked) && blocked[blockIndex].end <= i {
+			blockIndex++
+		}
+		if blockIndex < len(blocked) && blocked[blockIndex].start <= i && i < blocked[blockIndex].end {
+			i = blocked[blockIndex].end - 1
 			continue
 		}
 		if i > 0 && isUsernameByte(message[i-1]) {
@@ -429,6 +520,110 @@ func extractMentionUsernames(message string, limit int) []string {
 	return out
 }
 
+func mergeByteSpans(spans []byteSpan) []byteSpan {
+	if len(spans) == 0 {
+		return nil
+	}
+	out := spans[:0]
+	for _, span := range spans {
+		if span.start < 0 || span.end <= span.start {
+			continue
+		}
+		inserted := false
+		for i := range out {
+			if span.start < out[i].start {
+				out = append(out, byteSpan{})
+				copy(out[i+1:], out[i:])
+				out[i] = span
+				inserted = true
+				break
+			}
+		}
+		if !inserted {
+			out = append(out, span)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	merged := out[:1]
+	for _, span := range out[1:] {
+		last := &merged[len(merged)-1]
+		if span.start <= last.end {
+			if span.end > last.end {
+				last.end = span.end
+			}
+			continue
+		}
+		merged = append(merged, span)
+	}
+	return merged
+}
+
+func mentionScanBlockedSpansFromTGEntities(message string, entities []tg.MessageEntityClass) []byteSpan {
+	if len(entities) == 0 {
+		return nil
+	}
+	bounds := utf16ByteBoundaries(message)
+	var out []byteSpan
+	for _, entity := range entities {
+		switch entity.(type) {
+		case *tg.MessageEntityURL, *tg.MessageEntityTextURL:
+		default:
+			continue
+		}
+		if span, ok := byteSpanFromUTF16Bounds(bounds, entity.GetOffset(), entity.GetLength()); ok {
+			out = append(out, span)
+		}
+	}
+	return out
+}
+
+func mentionScanBlockedSpansFromDomainEntities(message string, entities []domain.MessageEntity) []byteSpan {
+	if len(entities) == 0 {
+		return nil
+	}
+	bounds := utf16ByteBoundaries(message)
+	var out []byteSpan
+	for _, entity := range entities {
+		if entity.Type != domain.MessageEntityURL && entity.Type != domain.MessageEntityTextURL {
+			continue
+		}
+		if span, ok := byteSpanFromUTF16Bounds(bounds, entity.Offset, entity.Length); ok {
+			out = append(out, span)
+		}
+	}
+	return out
+}
+
+func utf16ByteBoundaries(message string) []int {
+	total := utf16CodeUnitLen(message)
+	bounds := make([]int, total+1)
+	for i := range bounds {
+		bounds[i] = -1
+	}
+	unit := 0
+	bounds[0] = 0
+	for i, r := range message {
+		bounds[unit] = i
+		if r <= 0xFFFF {
+			unit++
+		} else {
+			unit += 2
+		}
+		bounds[unit] = i + utf8.RuneLen(r)
+	}
+	return bounds
+}
+
+func byteSpanFromUTF16Bounds(bounds []int, offset, length int) (byteSpan, bool) {
+	end := offset + length
+	if offset < 0 || length <= 0 || end > len(bounds)-1 || bounds[offset] < 0 || bounds[end] < 0 {
+		return byteSpan{}, false
+	}
+	return byteSpan{start: bounds[offset], end: bounds[end]}, true
+}
+
 func isUsernameByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
@@ -447,6 +642,9 @@ func tgPrivateMessageUpdates(event domain.UpdateEvent, msg domain.Message, rando
 		Pts:      event.Pts,
 		PtsCount: event.PtsCount,
 	})
+	if balance := tgGiftStarsBalanceUpdate(msg); balance != nil {
+		updates = append(updates, balance)
+	}
 	date := event.Date
 	if date == 0 {
 		date = msg.Date
@@ -458,6 +656,18 @@ func tgPrivateMessageUpdates(event domain.UpdateEvent, msg domain.Message, rando
 		Date:    date,
 		Seq:     0, // 私聊不维护账号级 seq，恒 0（客户端仅靠 pts 同步）
 	}
+}
+
+func tgGiftStarsBalanceUpdate(msg domain.Message) tg.UpdateClass {
+	if msg.Out || msg.Media == nil || msg.Media.ServiceAction == nil ||
+		msg.Media.ServiceAction.Kind != domain.MessageServiceActionGiftStars {
+		return nil
+	}
+	action := msg.Media.ServiceAction.GiftStars
+	if action == nil || action.BalanceAfter < 0 {
+		return nil
+	}
+	return &tg.UpdateStarsBalance{Balance: &tg.StarsAmount{Amount: action.BalanceAfter}}
 }
 
 // tgPrivateSendResultUpdates returns a complete send acknowledgement for exact
@@ -521,22 +731,14 @@ func (r *Router) usersForMessageUpdate(ctx context.Context, ownerUserID int64, m
 			}
 		}
 	}
-	if msg.From.Type == domain.PeerTypeUser {
-		add(msg.From.ID)
+	ids := appendMessageUserIDs(nil, make(map[int64]struct{}), msg)
+	for _, id := range ids {
+		add(id)
 	}
-	if msg.Peer.Type == domain.PeerTypeUser {
-		add(msg.Peer.ID)
-	}
-	if msg.Forward != nil && msg.Forward.From.Type == domain.PeerTypeUser {
-		add(msg.Forward.From.ID)
-	}
-	add(msg.ViaBotID)
-	if msg.ReplyTo != nil && msg.ReplyTo.Peer.Type == domain.PeerTypeUser {
-		add(msg.ReplyTo.Peer.ID)
-	}
-	if msg.Media != nil && msg.Media.Contact != nil {
-		add(msg.Media.Contact.UserID)
-	}
+	// A non-min User replaces the cached peer on iOS. Keep the complete
+	// username vector on synchronous message echoes instead of letting this
+	// response regress a previously hydrated profile to the legacy scalar.
+	r.applyUsernamesToPeerObjects(ctx, users, nil)
 	return users
 }
 
@@ -554,21 +756,8 @@ func (r *Router) usersForMessageUpdates(ctx context.Context, ownerUserID int64, 
 		ids = append(ids, id)
 	}
 	for _, msg := range messages {
-		if msg.From.Type == domain.PeerTypeUser {
-			addID(msg.From.ID)
-		}
-		if msg.Peer.Type == domain.PeerTypeUser {
-			addID(msg.Peer.ID)
-		}
-		if msg.Forward != nil && msg.Forward.From.Type == domain.PeerTypeUser {
-			addID(msg.Forward.From.ID)
-		}
-		addID(msg.ViaBotID)
-		if msg.ReplyTo != nil && msg.ReplyTo.Peer.Type == domain.PeerTypeUser {
-			addID(msg.ReplyTo.Peer.ID)
-		}
-		if msg.Media != nil && msg.Media.Contact != nil {
-			addID(msg.Media.Contact.UserID)
+		for _, id := range appendMessageUserIDs(nil, make(map[int64]struct{}), msg) {
+			addID(id)
 		}
 	}
 	if len(ids) == 0 {
@@ -599,11 +788,52 @@ func (r *Router) usersForMessageUpdates(ctx context.Context, ownerUserID int64, 
 			}
 		}
 	}
+	r.applyUsernamesToPeerObjects(ctx, users, nil)
 	return users
 }
 
 func (r *Router) chatsForMessageUpdate(ctx context.Context, ownerUserID int64, msg domain.Message) []tg.ChatClass {
 	return r.chatsForMessageUpdates(ctx, ownerUserID, []domain.Message{msg})
+}
+
+func appendMessageUserIDs(ids []int64, seen map[int64]struct{}, msg domain.Message) []int64 {
+	add := func(id int64) {
+		if id == 0 {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	for _, peer := range []domain.Peer{msg.From, msg.Peer} {
+		if peer.Type == domain.PeerTypeUser {
+			add(peer.ID)
+		}
+	}
+	if msg.Forward != nil && msg.Forward.From.Type == domain.PeerTypeUser {
+		add(msg.Forward.From.ID)
+	}
+	add(msg.ViaBotID)
+	if msg.ReplyTo != nil && msg.ReplyTo.Peer.Type == domain.PeerTypeUser {
+		add(msg.ReplyTo.Peer.ID)
+	}
+	if msg.Media != nil && msg.Media.Contact != nil {
+		add(msg.Media.Contact.UserID)
+	}
+	userRefs := make(map[int64]struct{})
+	channelRefs := make(map[int64]struct{})
+	collectMessagePeerRefs(msg, 0, userRefs, channelRefs)
+	extra := make([]int64, 0, len(userRefs))
+	for id := range userRefs {
+		extra = append(extra, id)
+	}
+	sort.Slice(extra, func(i, j int) bool { return extra[i] < extra[j] })
+	for _, id := range extra {
+		add(id)
+	}
+	return ids
 }
 
 func appendMessageChannelIDs(ids []int64, seen map[int64]struct{}, msg domain.Message) []int64 {
@@ -617,17 +847,27 @@ func appendMessageChannelIDs(ids []int64, seen map[int64]struct{}, msg domain.Me
 		seen[id] = struct{}{}
 		ids = append(ids, id)
 	}
-	if msg.From.Type == domain.PeerTypeChannel {
-		add(msg.From.ID)
-	}
-	if msg.Peer.Type == domain.PeerTypeChannel {
-		add(msg.Peer.ID)
+	for _, peer := range []domain.Peer{msg.From, msg.Peer} {
+		if peer.Type == domain.PeerTypeChannel {
+			add(peer.ID)
+		}
 	}
 	if msg.Forward != nil && msg.Forward.From.Type == domain.PeerTypeChannel {
 		add(msg.Forward.From.ID)
 	}
 	if msg.ReplyTo != nil && msg.ReplyTo.Peer.Type == domain.PeerTypeChannel {
 		add(msg.ReplyTo.Peer.ID)
+	}
+	userRefs := make(map[int64]struct{})
+	channelRefs := make(map[int64]struct{})
+	collectMessagePeerRefs(msg, 0, userRefs, channelRefs)
+	extra := make([]int64, 0, len(channelRefs))
+	for id := range channelRefs {
+		extra = append(extra, id)
+	}
+	sort.Slice(extra, func(i, j int) bool { return extra[i] < extra[j] })
+	for _, id := range extra {
+		add(id)
 	}
 	return ids
 }
@@ -684,9 +924,13 @@ func (r *Router) mentionUserIDsFromDomain(ctx context.Context, currentUserID int
 		}
 	}
 	if identity, ok := r.deps.Users.(UserIdentityService); ok && identity != nil {
-		for _, username := range extractMentionUsernames(message, domain.MaxChannelMentionRecipients-len(out)) {
+		blocked := mentionScanBlockedSpansFromDomainEntities(message, entities)
+		for _, username := range extractMentionUsernames(message, domain.MaxChannelMentionRecipients-len(out), blocked) {
 			user, found, err := identity.ResolveUsername(ctx, currentUserID, username)
 			if err != nil {
+				if isMentionResolveMiss(err) {
+					continue
+				}
 				break
 			}
 			if found {

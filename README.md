@@ -15,31 +15,31 @@ If you are looking for a **Telegram server**, **MTProto server**,
 Telegram-like chat server**, this repository is the server-side implementation
 to study, run, and improve.
 
-[Website](https://telesrv.net) · [Discussion group](https://t.me/telesrv_chat) · [Channel](https://t.me/telesrv) · [中文 README](README.zh-CN.md)
+[Website](https://telesrv.net) · [OwpenGram client](https://owpengram.org/) · [Discussion group](https://t.me/telesrv_chat) · [Channel](https://t.me/telesrv) · [中文 README](README.zh-CN.md)
 
 `gramsrv` is independent and unofficial. It is not affiliated with, endorsed by,
 or sponsored by Telegram or the official Telegram team.
 
-## Tianze 1.0.5 distribution
+## Tianze 1.0.6 distribution
 
-This server source is the backend half of the private Tianze 1.0.5 release.
+This server source is the backend half of the private Tianze 1.0.6 release.
 The matching Windows desktop source and release workflow live in
 [`dayou0168/tz-desktop`](https://github.com/dayou0168/tz-desktop). Both
-mobile repositories use the same `1.0.5` version; the compatible desktop release remains `1.0.4`.
+mobile repositories are compatible with this release; the protocol layer remains 228 with exact profiles for layers 225-228.
 
 The authoritative operator documentation is maintained in Chinese:
 
 - [Chinese overview and quick start](README.zh-CN.md)
-- [1.0.5 changelog](CHANGELOG.md)
+- [1.0.6 changelog](CHANGELOG.md)
 - [Fresh Linux installation](docs/installation.zh-CN.md)
 - [Upgrade and rollback](docs/upgrade-rollback.zh-CN.md)
 - [GitHub Actions and Release assets](docs/release.zh-CN.md)
 - [Administration guide](docs/admin-guide.zh-CN.md)
 - [Takeover guide](docs/TAKEOVER.md) and [current project state](docs/PROJECT_STATE.md)
 
-The 1.0.5 release workflow produces `tz-server-1.0.5-linux-amd64.tar.gz`,
-`gramsrv-official-seed-1.0.5.tar.gz`, and `SHA256SUMS.txt`. Release downloads
-and checksums are published on the `v1.0.5` Release page. The media seed
+The 1.0.6 release workflow produces `tz-server-1.0.6-linux-amd64.tar.gz`,
+`gramsrv-official-seed-1.0.6.tar.gz`, and `SHA256SUMS.txt`. Release downloads
+and checksums are published on the `v1.0.6` Release page. The media seed
 payload is unchanged from 1.0.2 and is revalidated against its locked hash.
 
 ### Installation
@@ -68,6 +68,18 @@ must be backed up separately.
 
 https://github.com/user-attachments/assets/25e651dc-a022-4d60-8b9b-ca3e8bfe216c
 
+## Client Ecosystem
+
+`gramsrv` is the server side of the stack, and client projects make self-hosted
+Telegram-compatible networks much easier to try in real life.
+
+We are happy to highlight [OwpenGram](https://owpengram.org/), a multi-server
+Telegram-style client project for using the official network, private
+self-hosted servers, and community nodes from one client experience. OwpenGram
+includes built-in compatibility for `gramsrv` servers, and we recommend
+checking it out if you want a client focused on switching between multiple
+Telegram-compatible servers.
+
 ## Project Traits
 
 | Status | Trait | What it means |
@@ -95,10 +107,12 @@ codebase.
 | ✅ | Media and files | Upload, download, local blob storage, photos, documents, thumbnails, canonical GIFv conversion, external media fetch, web page previews, map tile cache hooks, profile/channel photos. |
 | ✅ | Stickers and reactions | Sticker/reaction catalog, seed support, saved GIFs, recent reactions, top reactions, default reactions, and moderation-oriented reaction paths. |
 | ✅ | Gifts and stars | Dynamic star gift catalog, admin import tools, collectible/unique gift upgrade flows, prepaid upgrade tracking, and local stars ledger foundations. |
+| ✅ | Premium with Stars | Built-in `@premiumbot`, native Layer 228 self/gift invoices, atomic Stars settlement, expiring entitlements, refunds, and Bot API `giftPremiumSubscription`. See [docs/premium-stars.md](docs/premium-stars.md). |
 | ✅ | Bots and mini apps | Bot service foundations, callbacks, inline helpers, webview/mini-app paths, a minimal Bot API gateway for libraries such as `python-telegram-bot`, persistent `getUpdates` delivery, and demo tools. |
 | ✅ | Calls and live streams | Private call signaling foundations, group call state, RTMP live streaming, scheduled video chats, channel `join_as`, SFU/TURN building blocks, liveness, and expiry workers. |
 | ✅ | Admin and operations | Admin API/UI backend, PostgreSQL migrations, Redis volatile state, retention workers, pprof/debug hooks, and load-test helpers. |
 | ✅ | Desktop, Android, iOS, and Web focus | Telegram Desktop is the primary target, with Android, iOS, and Web compatibility paths actively covered by the same server. |
+| ✅ | Native client updates | Separate update/CDN service, TDesktop `/current4` plus signed package delivery, and localized `help.getAppUpdate` for Android/iOS. See [docs/update-service.md](docs/update-service.md). |
 
 Some items are compatibility-first or experimental, but they are real open
 server code, not hidden product-only features. The next step is making these

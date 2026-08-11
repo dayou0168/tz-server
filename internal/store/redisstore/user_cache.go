@@ -41,15 +41,20 @@ type userBaseValue struct {
 	CountryCode string `json:"country_code"`
 	Verified    bool   `json:"verified"`
 	Support     bool   `json:"support"`
+	// scam / fake 同理必须随缓存往返：丢失会让缓存命中路径把带标记的账号输出成
+	// 普通账号，导致资料页 SCAM/FAKE 标记随缓存命中/未命中间歇性消失（与 bot 列同坑）。
+	Scam bool `json:"scam,omitempty"`
+	Fake bool `json:"fake,omitempty"`
 	// bot 字段必须随缓存往返：丢失会让缓存命中路径把 bot 输出成普通用户，
 	// 污染客户端本地缓存（TDesktop 的 bot 标记不可逆）。
 	Bot            bool `json:"bot,omitempty"`
 	BotInfoVersion int  `json:"bot_info_version,omitempty"`
 	// premium / emoji status 同理必须随缓存往返：丢失会让缓存命中路径把
 	// 会员输出成非会员，跨路径状态漂移（与 bot 列同一坑位）。
-	PremiumUntil          int   `json:"premium_until,omitempty"`
-	EmojiStatusDocumentID int64 `json:"emoji_status_document_id,omitempty"`
-	EmojiStatusUntil      int   `json:"emoji_status_until,omitempty"`
+	PremiumUntil           int                           `json:"premium_until,omitempty"`
+	EmojiStatusDocumentID  int64                         `json:"emoji_status_document_id,omitempty"`
+	EmojiStatusUntil       int                           `json:"emoji_status_until,omitempty"`
+	EmojiStatusCollectible domain.EmojiStatusCollectible `json:"emoji_status_collectible,omitempty"`
 	// birthday / personal channel 同理必须随缓存往返：缓存命中路径丢失会让刚保存的
 	// 生日 / 个人频道在重新打开资料时归零（与 bot/premium 列同一坑位）。
 	BirthdayDay                   int   `json:"birthday_day,omitempty"`
@@ -77,11 +82,14 @@ func baseValueFromUser(u domain.User) userBaseValue {
 		CountryCode:                   u.CountryCode,
 		Verified:                      u.Verified,
 		Support:                       u.Support,
+		Scam:                          u.Scam,
+		Fake:                          u.Fake,
 		Bot:                           u.Bot,
 		BotInfoVersion:                u.BotInfoVersion,
 		PremiumUntil:                  u.PremiumUntil,
 		EmojiStatusDocumentID:         u.EmojiStatusDocumentID,
 		EmojiStatusUntil:              u.EmojiStatusUntil,
+		EmojiStatusCollectible:        u.EmojiStatusCollectible,
 		BirthdayDay:                   u.Birthday.Day,
 		BirthdayMonth:                 u.Birthday.Month,
 		BirthdayYear:                  u.Birthday.Year,
@@ -98,23 +106,26 @@ func baseValueFromUser(u domain.User) userBaseValue {
 
 func (v userBaseValue) user() domain.User {
 	return domain.User{
-		ID:                    v.ID,
-		AccessHash:            v.AccessHash,
-		Phone:                 v.Phone,
-		FirstName:             v.FirstName,
-		LastName:              v.LastName,
-		About:                 v.About,
-		Username:              v.Username,
-		CountryCode:           v.CountryCode,
-		Verified:              v.Verified,
-		Support:               v.Support,
-		Bot:                   v.Bot,
-		BotInfoVersion:        v.BotInfoVersion,
-		PremiumUntil:          v.PremiumUntil,
-		EmojiStatusDocumentID: v.EmojiStatusDocumentID,
-		EmojiStatusUntil:      v.EmojiStatusUntil,
-		Birthday:              domain.Birthday{Day: v.BirthdayDay, Month: v.BirthdayMonth, Year: v.BirthdayYear},
-		PersonalChannelID:     v.PersonalChannelID,
+		ID:                     v.ID,
+		AccessHash:             v.AccessHash,
+		Phone:                  v.Phone,
+		FirstName:              v.FirstName,
+		LastName:               v.LastName,
+		About:                  v.About,
+		Username:               v.Username,
+		CountryCode:            v.CountryCode,
+		Verified:               v.Verified,
+		Support:                v.Support,
+		Scam:                   v.Scam,
+		Fake:                   v.Fake,
+		Bot:                    v.Bot,
+		BotInfoVersion:         v.BotInfoVersion,
+		PremiumUntil:           v.PremiumUntil,
+		EmojiStatusDocumentID:  v.EmojiStatusDocumentID,
+		EmojiStatusUntil:       v.EmojiStatusUntil,
+		EmojiStatusCollectible: v.EmojiStatusCollectible,
+		Birthday:               domain.Birthday{Day: v.BirthdayDay, Month: v.BirthdayMonth, Year: v.BirthdayYear},
+		PersonalChannelID:      v.PersonalChannelID,
 		Color: domain.PeerColor{
 			HasColor:          v.ColorSet,
 			Color:             v.Color,

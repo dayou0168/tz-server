@@ -56,6 +56,11 @@ const (
 	// 登记的 channel 数上限。membership 源于真实成员关系（大账号可能很多），interest 受客户端
 	// 直接控制；两者都设一个宽松上界防内存放大，超出即截断并记日志。
 	maxChannelIndexPerSession = 8192
+	// Official clients short-poll at most ten opened channels per session. Keep the
+	// server-side passive subscription index at the same hard bound.
+	maxChannelSubscriptionsPerSession = 10
+	defaultChannelSubscriptionTTL     = 75 * time.Second
+	maxChannelSubscriptionTTL         = 2 * time.Minute
 )
 
 // forceCloseBatchTimeout is one deadline for a whole revoke/replace/eviction batch. Conn.Close
@@ -136,6 +141,11 @@ type sessionKey struct {
 	sessionID int64
 }
 
+type channelSubscription struct {
+	userID    int64
+	expiresAt int64
+}
+
 // SessionLifecycleObserver receives active connection lifecycle events.
 type SessionLifecycleObserver interface {
 	SessionOffline(rawAuthKeyID [8]byte, sessionID, userID int64, lastForUser bool)
@@ -161,21 +171,28 @@ func notifySessionDestroyed(observer SessionLifecycleObserver, authKeyID [8]byte
 type SessionManager struct {
 	mu        sync.RWMutex
 	bySession map[sessionKey]*Conn
+	// logicalSessions owns MTProto resend state independently of physical Conn
+	// generations. It is bounded by the Server-wide tracked-body budget and a
+	// short offline retention window; ACK and destroy release bodies immediately.
+	logicalSessions map[sessionKey]*logicalSession
 	// claims owns the provisional -> active gap. A claimant is intentionally
 	// absent from every push/online index until its required session control frame
 	// is on the wire and PublishActivation validates the same owner.
-	claims            map[sessionKey]*Conn
-	claimsByAuth      map[[8]byte]map[int64]*Conn // raw authKeyID -> sessionID -> provisional claim
-	byAuthKey         map[[8]byte]map[int64]*Conn // raw authKeyID → sessionID → Conn
-	byBusinessAuthKey map[[8]byte]map[sessionKey]*Conn
-	byUser            map[int64]map[sessionKey]*Conn
-	byChannel         map[int64]map[sessionKey]int64 // channelID → session → userID，用于频道 active-viewer 临时推送
-	bySessionChannels map[sessionKey]map[int64]struct{}
-	byMemberChannel   map[int64]map[sessionKey]int64 // channelID → session → userID，用于已上线成员持久 update 推送
-	bySessionMembers  map[sessionKey]map[int64]struct{}
-	pending           map[sessionKey][]queuedPush // updates-ready 前暂存的主动推送
-	flushing          map[sessionKey]bool         // 置位时暂存正在排空的 session；排空完成前推送继续进 pending 保序
-	pendingBudget     *outboundTrackedBudget      // 未就绪 session 暂存 encoded body 的进程级上限
+	claims                 map[sessionKey]*Conn
+	claimsByAuth           map[[8]byte]map[int64]*Conn // raw authKeyID -> sessionID -> provisional claim
+	byAuthKey              map[[8]byte]map[int64]*Conn // raw authKeyID → sessionID → Conn
+	byBusinessAuthKey      map[[8]byte]map[sessionKey]*Conn
+	byUser                 map[int64]map[sessionKey]*Conn
+	byChannel              map[int64]map[sessionKey]int64 // channelID → session → userID，用于频道 active-viewer 临时推送
+	bySessionChannels      map[sessionKey]map[int64]struct{}
+	bySubscribedChannel    map[int64]map[sessionKey]channelSubscription
+	bySessionSubscriptions map[sessionKey]map[int64]int64
+	byMemberChannel        map[int64]map[sessionKey]int64 // channelID → session → userID，用于已上线成员持久 update 推送
+	bySessionMembers       map[sessionKey]map[int64]struct{}
+	pending                map[sessionKey][]queuedPush // updates-ready 前暂存的主动推送
+	flushing               map[sessionKey]bool         // 置位时暂存正在排空的 session；排空完成前推送继续进 pending 保序
+	pendingBudget          *outboundTrackedBudget      // 未就绪 session 暂存 encoded body 的进程级上限
+	logicalSessionReleased func(sessionKey)
 
 	lifecycle SessionLifecycleObserver
 	log       *zap.Logger
@@ -187,20 +204,23 @@ func NewSessionManager(log *zap.Logger) *SessionManager {
 		log = zap.NewNop()
 	}
 	return &SessionManager{
-		bySession:         make(map[sessionKey]*Conn),
-		claims:            make(map[sessionKey]*Conn),
-		claimsByAuth:      make(map[[8]byte]map[int64]*Conn),
-		byAuthKey:         make(map[[8]byte]map[int64]*Conn),
-		byBusinessAuthKey: make(map[[8]byte]map[sessionKey]*Conn),
-		byUser:            make(map[int64]map[sessionKey]*Conn),
-		byChannel:         make(map[int64]map[sessionKey]int64),
-		bySessionChannels: make(map[sessionKey]map[int64]struct{}),
-		byMemberChannel:   make(map[int64]map[sessionKey]int64),
-		bySessionMembers:  make(map[sessionKey]map[int64]struct{}),
-		pending:           make(map[sessionKey][]queuedPush),
-		flushing:          make(map[sessionKey]bool),
-		pendingBudget:     newOutboundTrackedBudget(defaultPendingPushMaxBytes),
-		log:               log,
+		bySession:              make(map[sessionKey]*Conn),
+		logicalSessions:        make(map[sessionKey]*logicalSession),
+		claims:                 make(map[sessionKey]*Conn),
+		claimsByAuth:           make(map[[8]byte]map[int64]*Conn),
+		byAuthKey:              make(map[[8]byte]map[int64]*Conn),
+		byBusinessAuthKey:      make(map[[8]byte]map[sessionKey]*Conn),
+		byUser:                 make(map[int64]map[sessionKey]*Conn),
+		byChannel:              make(map[int64]map[sessionKey]int64),
+		bySessionChannels:      make(map[sessionKey]map[int64]struct{}),
+		bySubscribedChannel:    make(map[int64]map[sessionKey]channelSubscription),
+		bySessionSubscriptions: make(map[sessionKey]map[int64]int64),
+		byMemberChannel:        make(map[int64]map[sessionKey]int64),
+		bySessionMembers:       make(map[sessionKey]map[int64]struct{}),
+		pending:                make(map[sessionKey][]queuedPush),
+		flushing:               make(map[sessionKey]bool),
+		pendingBudget:          newOutboundTrackedBudget(defaultPendingPushMaxBytes),
+		log:                    log,
 	}
 }
 
@@ -208,6 +228,12 @@ func NewSessionManager(log *zap.Logger) *SessionManager {
 func (m *SessionManager) SetLifecycleObserver(observer SessionLifecycleObserver) {
 	m.mu.Lock()
 	m.lifecycle = observer
+	m.mu.Unlock()
+}
+
+func (m *SessionManager) setLogicalSessionReleaseHook(hook func(sessionKey)) {
+	m.mu.Lock()
+	m.logicalSessionReleased = hook
 	m.mu.Unlock()
 }
 
@@ -431,7 +457,7 @@ func (m *SessionManager) ApplyOrderedRawLayerForSession(
 // ExplicitLayerEvidenceForAuthKey exposes live exact-session truth to
 // auth.bindTempAuthKey. Router's bounded exact registry may expire while a Conn
 // remains active; bind must not replace that explicit profile with a permanent
-// key's inherited default merely because the cache TTL elapsed.
+// key's inherited default merely because the execution-receipt TTL elapsed.
 func (m *SessionManager) ExplicitLayerEvidenceForAuthKey(rawAuthKeyID [8]byte, sessionID int64) (layer int, msgID int64, ok bool) {
 	if m == nil || rawAuthKeyID == ([8]byte{}) || sessionID == 0 {
 		return 0, 0, false
@@ -620,6 +646,7 @@ func (m *SessionManager) AbortActivation(c *Conn) {
 			m.deletePendingLocked(key)
 			delete(m.flushing, key)
 		}
+		m.markLogicalSessionOfflineLocked(key, time.Now())
 		owned = true
 	}
 	m.mu.Unlock()
@@ -663,6 +690,7 @@ func (m *SessionManager) Unregister(c *Conn) {
 			zap.Int("online", len(m.bySession)),
 		)
 	}
+	m.markLogicalSessionOfflineLocked(key, time.Now())
 	m.mu.Unlock()
 	if observer != nil {
 		observer.SessionOffline(c.authKeyID, c.sessionID, offlineUser, lastForUser)
@@ -678,6 +706,7 @@ func (m *SessionManager) DestroySessionForAuthKey(authKeyID [8]byte, sessionID i
 	if !ok {
 		if claim := m.claims[key]; claim != nil {
 			m.retireClaimLocked(key, claim, true)
+			outbound := m.destroyLogicalSessionLocked(key)
 			m.mu.Unlock()
 			if !forceCloseConnBatch([]*Conn{claim}, forceCloseBatchTimeout) {
 				m.log.Warn("Claimed session close exceeded shared deadline",
@@ -685,15 +714,23 @@ func (m *SessionManager) DestroySessionForAuthKey(authKeyID [8]byte, sessionID i
 					zap.Int64("session_id", sessionID),
 				)
 			}
+			if outbound != nil {
+				m.releaseLogicalSession(key, outbound)
+			}
 			notifySessionDestroyed(observer, authKeyID, sessionID)
 			return true
 		}
 		m.deletePendingLocked(key)
+		outbound := m.destroyLogicalSessionLocked(key)
 		m.mu.Unlock()
+		if outbound != nil {
+			m.releaseLogicalSession(key, outbound)
+		}
 		notifySessionDestroyed(observer, authKeyID, sessionID)
 		return false
 	}
 	offlineUser := m.retireConnLocked(c, true)
+	outbound := m.destroyLogicalSessionLocked(key)
 	lastForUser := offlineUser != 0 && len(m.byUser[offlineUser]) == 0
 	m.log.Debug("Session destroyed",
 		zap.String("auth_key_id", sessionKeyLog(authKeyID)),
@@ -706,6 +743,9 @@ func (m *SessionManager) DestroySessionForAuthKey(authKeyID [8]byte, sessionID i
 			zap.String("auth_key_id", sessionKeyLog(authKeyID)),
 			zap.Int64("session_id", sessionID),
 		)
+	}
+	if outbound != nil {
+		m.releaseLogicalSession(key, outbound)
 	}
 	if observer != nil && offlineUser != 0 {
 		observer.SessionOffline(authKeyID, sessionID, offlineUser, lastForUser)
@@ -730,8 +770,7 @@ func (m *SessionManager) bindUserLocked(c *Conn, key sessionKey, userID int64) {
 	if old := c.userID.Swap(userID); old != 0 {
 		removeUserIndex(m.byUser, old, key)
 		if old != userID {
-			m.clearChannelInterestsLocked(key)
-			m.clearChannelMembershipsLocked(c, key)
+			m.clearSessionChannelIndexesLocked(c, key)
 			c.membershipsSynced.Store(false)
 			// 身份变化即丢弃暂存推送：它们属于前一个账号，flush 给新账号是跨账号泄露。
 			// 同时取消进行中的排空（runFlush 还另有 owner 校验做批内兜底）。
@@ -743,8 +782,7 @@ func (m *SessionManager) bindUserLocked(c *Conn, key sessionKey, userID int64) {
 	if userID != 0 {
 		addUserIndex(m.byUser, userID, key, c)
 	} else {
-		m.clearChannelInterestsLocked(key)
-		m.clearChannelMembershipsLocked(c, key)
+		m.clearSessionChannelIndexesLocked(c, key)
 		c.membershipsSynced.Store(false)
 		m.deletePendingLocked(key)
 		delete(m.flushing, key)
@@ -803,13 +841,13 @@ func (m *SessionManager) bindAuthKeyLocked(c *Conn, key sessionKey, authKeyID [8
 		removeBusinessAuthKeyIndex(m.byBusinessAuthKey, oldAuthKeyID, key)
 	}
 	c.SetBusinessAuthKeyID(authKeyID)
+	m.bindLogicalSessionAuthKeyLocked(key, authKeyID)
 	addBusinessAuthKeyIndex(m.byBusinessAuthKey, authKeyID, key, c)
 	if changed {
 		if oldUserID != 0 {
 			removeUserIndex(m.byUser, oldUserID, key)
 		}
-		m.clearChannelInterestsLocked(key)
-		m.clearChannelMembershipsLocked(c, key)
+		m.clearSessionChannelIndexesLocked(c, key)
 		c.membershipsSynced.Store(false)
 		m.deletePendingLocked(key)
 		delete(m.flushing, key)
@@ -854,6 +892,7 @@ func (m *SessionManager) CloseSessionsForBusinessAuthKey(authKeyID [8]byte) int 
 	m.mu.Lock()
 	var conns []*Conn
 	var events []offlineEvent
+	var logicalRelease []*logicalSession
 	for key, c := range m.businessAuthKeyCandidatesLocked(authKeyID) {
 		if !connUsesBusinessAuthKey(c, authKeyID) {
 			continue
@@ -869,6 +908,14 @@ func (m *SessionManager) CloseSessionsForBusinessAuthKey(authKeyID [8]byte) int 
 		m.retireClaimLocked(key, c, true)
 		conns = append(conns, c)
 	}
+	for key, logical := range m.logicalSessions {
+		if logical == nil || (key.authKeyID != authKeyID &&
+			(!logical.businessAuthResolved || logical.businessAuthKeyID != authKeyID)) {
+			continue
+		}
+		delete(m.logicalSessions, key)
+		logicalRelease = append(logicalRelease, logical)
+	}
 	observer := m.lifecycle
 	if len(conns) > 0 {
 		m.log.Debug("Force close sessions for revoked auth key",
@@ -882,6 +929,9 @@ func (m *SessionManager) CloseSessionsForBusinessAuthKey(authKeyID [8]byte) int 
 			zap.String("auth_key_id", sessionKeyLog(authKeyID)),
 			zap.Int("sessions", len(conns)),
 		)
+	}
+	for _, logical := range logicalRelease {
+		m.releaseLogicalSession(logical.key, logical.outbound)
 	}
 	if observer != nil {
 		for _, e := range events {
@@ -1065,8 +1115,7 @@ func (m *SessionManager) UnbindAuthKey(authKeyID [8]byte) int {
 		if old := c.userID.Swap(0); old != 0 {
 			removeUserIndex(m.byUser, old, key)
 		}
-		m.clearChannelInterestsLocked(key)
-		m.clearChannelMembershipsLocked(c, key)
+		m.clearSessionChannelIndexesLocked(c, key)
 		c.membershipsSynced.Store(false)
 		// 授权解除后暂存推送属于已登出的账号，不能等下一个登录者置位时 flush 出去。
 		m.deletePendingLocked(key)
@@ -1085,8 +1134,7 @@ func (m *SessionManager) UnbindAuthKey(authKeyID [8]byte) int {
 func (m *SessionManager) setReceivesUpdatesLocked(c *Conn, key sessionKey, receives bool) (int64, bool) {
 	if !receives {
 		c.receivesUpdates.Store(false)
-		m.clearChannelInterestsLocked(key)
-		m.clearChannelMembershipsLocked(c, key)
+		m.clearSessionChannelIndexesLocked(c, key)
 		c.membershipsSynced.Store(false)
 		// 取消进行中的排空激活：runFlush 在置位前会复查该标志，标志已删则放弃置位，
 		// 避免把刚置 false 的开关翻回 true。
@@ -1099,8 +1147,7 @@ func (m *SessionManager) setReceivesUpdatesLocked(c *Conn, key sessionKey, recei
 		// pending until generated exact admission freezes a real profile; do not
 		// start a flush which would fail layer binding and retire a healthy socket.
 		c.receivesUpdates.Store(false)
-		m.clearChannelInterestsLocked(key)
-		m.clearChannelMembershipsLocked(c, key)
+		m.clearSessionChannelIndexesLocked(c, key)
 		c.membershipsSynced.Store(false)
 		delete(m.flushing, key)
 		return 0, false
@@ -1366,15 +1413,40 @@ func (m *SessionManager) PushToUserExceptAuthKeySession(ctx context.Context, use
 func (m *SessionManager) PushToUserAuthKey(ctx context.Context, userID int64, businessAuthKeyID [8]byte, t proto.MessageType, msg tg.UpdatesClass) (int, error) {
 	// Secret-chat qts is the durable source of truth, so online delivery is an accelerator just
 	// like account pts fan-out.  Do not synchronously wait for every PFS/raw connection's socket.
-	return m.pushToBusinessAuthKeyBestEffort(ctx, userID, businessAuthKeyID, t, msg, 2*time.Second)
+	return m.pushToBusinessAuthKeyBestEffort(ctx, userID, businessAuthKeyID, 0, t, msg, 2*time.Second)
 }
 
 // PushToUserAuthKeyTransient 是 PushToUserAuthKey 的 transient（typing）best-effort 版本。
 func (m *SessionManager) PushToUserAuthKeyTransient(ctx context.Context, userID int64, businessAuthKeyID [8]byte, t proto.MessageType, msg tg.UpdatesClass, timeout time.Duration) (int, error) {
-	return m.pushToBusinessAuthKeyBestEffort(ctx, userID, businessAuthKeyID, t, msg, timeout)
+	return m.pushToBusinessAuthKeyBestEffort(ctx, userID, businessAuthKeyID, 0, t, msg, timeout)
 }
 
-func (m *SessionManager) pushToBusinessAuthKeyBestEffort(ctx context.Context, userID int64, businessAuthKeyID [8]byte, t proto.MessageType, msg tg.UpdatesClass, timeout time.Duration) (int, error) {
+func (m *SessionManager) PushToUserAuthKeyTransientAtLeastLayer(ctx context.Context, userID int64, businessAuthKeyID [8]byte, minLayer int, t proto.MessageType, msg tg.UpdatesClass, timeout time.Duration) (int, error) {
+	return m.pushToBusinessAuthKeyBestEffort(ctx, userID, businessAuthKeyID, minLayer, t, msg, timeout)
+}
+
+// PushToUserExceptBusinessAuthKey 把 update 投给账号其它设备，精确排除同一 permanent
+// business auth key 下的所有 raw/temp/PFS 连接。密聊 accept 用它让输掉竞态的设备收敛为
+// discarded，同时保证获胜设备的其它连接不会误删刚建立的密聊。
+func (m *SessionManager) PushToUserExceptBusinessAuthKey(ctx context.Context, userID int64, excludeBusinessAuthKeyID [8]byte, t proto.MessageType, msg tg.UpdatesClass, timeout time.Duration) (int, error) {
+	getUpdates := onceLayerUpdatesFanout(ctx, msg)
+	return m.pushToUserWithSender(ctx, userID, nil, 0, &excludeBusinessAuthKeyID, 0, t, getUpdates, false, func(c *Conn) error {
+		if c.outbound == nil || c.outboundControl == nil {
+			return ErrConnClosed
+		}
+		updates, err := getUpdates()
+		if err != nil {
+			return err
+		}
+		encoded, err := updates.prepareForConn(ctx, c)
+		if err != nil {
+			return err
+		}
+		return c.SendBestEffortEncoded(ctx, t, encoded, timeout)
+	})
+}
+
+func (m *SessionManager) pushToBusinessAuthKeyBestEffort(ctx context.Context, userID int64, businessAuthKeyID [8]byte, minLayer int, t proto.MessageType, msg tg.UpdatesClass, timeout time.Duration) (int, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
@@ -1397,7 +1469,7 @@ func (m *SessionManager) pushToBusinessAuthKeyBestEffort(ctx context.Context, us
 		defer cancel()
 	}
 	getUpdates := onceLayerUpdatesFanout(sendCtx, msg)
-	return m.pushToBusinessAuthKey(ctx, userID, businessAuthKeyID, func(c *Conn) error {
+	return m.pushToBusinessAuthKey(ctx, userID, businessAuthKeyID, minLayer, func(c *Conn) error {
 		if c.outbound == nil || c.outboundControl == nil {
 			return ErrConnClosed
 		}
@@ -1420,7 +1492,7 @@ func (m *SessionManager) pushToBusinessAuthKeyBestEffort(ctx context.Context, us
 	})
 }
 
-func (m *SessionManager) pushToBusinessAuthKey(ctx context.Context, userID int64, businessAuthKeyID [8]byte, send func(*Conn) error) (int, error) {
+func (m *SessionManager) pushToBusinessAuthKey(ctx context.Context, userID int64, businessAuthKeyID [8]byte, minLayer int, send func(*Conn) error) (int, error) {
 	m.mu.Lock()
 	candidates := m.businessAuthKeyCandidatesLocked(businessAuthKeyID)
 	conns := make([]*Conn, 0, len(candidates))
@@ -1430,6 +1502,9 @@ func (m *SessionManager) pushToBusinessAuthKey(ctx context.Context, userID int64
 		}
 		if !c.receivesUpdates.Load() {
 			// 未就绪：密聊消息靠 getDifference 补，typing 直接丢——都不进 pending。
+			continue
+		}
+		if !sessionSupportsMinimumLayer(c, minLayer) {
 			continue
 		}
 		conns = append(conns, c)
@@ -1476,7 +1551,7 @@ func (m *SessionManager) pushToBusinessAuthKey(ctx context.Context, userID int64
 
 func (m *SessionManager) pushToUser(ctx context.Context, userID int64, excludeAuthKeyID *[8]byte, excludeSessionID int64, t proto.MessageType, msg tg.UpdatesClass) (int, error) {
 	getUpdates := onceLayerUpdatesFanout(ctx, msg)
-	return m.pushToUserWithSender(ctx, userID, excludeAuthKeyID, excludeSessionID, t, getUpdates, true, func(c *Conn) error {
+	return m.pushToUserWithSender(ctx, userID, excludeAuthKeyID, excludeSessionID, nil, 0, t, getUpdates, true, func(c *Conn) error {
 		if c.outbound == nil || c.outboundControl == nil {
 			return ErrConnClosed
 		}
@@ -1499,7 +1574,25 @@ func (m *SessionManager) pushToUser(ctx context.Context, userID int64, excludeAu
 // 「durable 兜底」丢弃。走 best-effort 发送，不阻塞调用方。
 func (m *SessionManager) PushToUserTransientExceptAuthKeySession(ctx context.Context, userID int64, excludeAuthKeyID [8]byte, excludeSessionID int64, t proto.MessageType, msg tg.UpdatesClass, timeout time.Duration) (int, error) {
 	getUpdates := onceLayerUpdatesFanout(ctx, msg)
-	return m.pushToUserWithSender(ctx, userID, &excludeAuthKeyID, excludeSessionID, t, getUpdates, false, func(c *Conn) error {
+	return m.pushToUserWithSender(ctx, userID, &excludeAuthKeyID, excludeSessionID, nil, 0, t, getUpdates, false, func(c *Conn) error {
+		if c.outbound == nil || c.outboundControl == nil {
+			return ErrConnClosed
+		}
+		updates, err := getUpdates()
+		if err != nil {
+			return err
+		}
+		encoded, err := updates.prepareForConn(ctx, c)
+		if err != nil {
+			return err
+		}
+		return c.SendBestEffortEncoded(ctx, t, encoded, timeout)
+	})
+}
+
+func (m *SessionManager) PushToUserTransientAtLeastLayer(ctx context.Context, userID int64, minLayer int, t proto.MessageType, msg tg.UpdatesClass, timeout time.Duration) (int, error) {
+	getUpdates := onceLayerUpdatesFanout(ctx, msg)
+	return m.pushToUserWithSender(ctx, userID, nil, 0, nil, minLayer, t, getUpdates, false, func(c *Conn) error {
 		if c.outbound == nil || c.outboundControl == nil {
 			return ErrConnClosed
 		}
@@ -1520,6 +1613,10 @@ func (m *SessionManager) PushToUserExceptAuthKeySessionBestEffort(ctx context.Co
 }
 
 func (m *SessionManager) pushToUserBestEffort(ctx context.Context, userID int64, excludeAuthKeyID *[8]byte, excludeSessionID int64, t proto.MessageType, msg tg.UpdatesClass, timeout time.Duration) (int, error) {
+	return m.pushToUserBestEffortAtLeastLayer(ctx, userID, excludeAuthKeyID, excludeSessionID, 0, t, msg, timeout)
+}
+
+func (m *SessionManager) pushToUserBestEffortAtLeastLayer(ctx context.Context, userID int64, excludeAuthKeyID *[8]byte, excludeSessionID int64, minLayer int, t proto.MessageType, msg tg.UpdatesClass, timeout time.Duration) (int, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return 0, ctx.Err()
 	}
@@ -1545,7 +1642,7 @@ func (m *SessionManager) pushToUserBestEffort(ctx context.Context, userID int64,
 		defer cancel()
 	}
 	getUpdates := onceLayerUpdatesFanout(sendCtx, msg)
-	return m.pushToUserWithSender(ctx, userID, excludeAuthKeyID, excludeSessionID, t, getUpdates, true, func(c *Conn) error {
+	return m.pushToUserWithSender(ctx, userID, excludeAuthKeyID, excludeSessionID, nil, minLayer, t, getUpdates, true, func(c *Conn) error {
 		if c.outbound == nil || c.outboundControl == nil {
 			return ErrConnClosed
 		}
@@ -1592,7 +1689,7 @@ func onceLayerUpdatesFanout(ctx context.Context, msg tg.UpdatesClass) func() (*l
 	}
 }
 
-func (m *SessionManager) pushToUserWithSender(ctx context.Context, userID int64, excludeAuthKeyID *[8]byte, excludeSessionID int64, t proto.MessageType, getUpdates func() (*layerUpdatesFanout, error), queueWhenNotReady bool, send func(*Conn) error) (int, error) {
+func (m *SessionManager) pushToUserWithSender(ctx context.Context, userID int64, excludeAuthKeyID *[8]byte, excludeSessionID int64, excludeBusinessAuthKeyID *[8]byte, minLayer int, t proto.MessageType, getUpdates func() (*layerUpdatesFanout, error), queueWhenNotReady bool, send func(*Conn) error) (int, error) {
 	// push fan-out 是连接层最热路径之一：debug 日志的字段构造（含 auth_key hex 格式化）
 	// 在关闭 debug 时也会求值，先查级别一次、按需记日志。
 	debug := m.log.Core().Enabled(zapcore.DebugLevel)
@@ -1608,8 +1705,12 @@ func (m *SessionManager) pushToUserWithSender(ctx context.Context, userID int64,
 	skipped := 0
 	needQueue := false
 	for _, c := range m.byUser[userID] {
-		if shouldExcludeSession(c, excludeAuthKeyID, excludeSessionID) {
+		if shouldExcludeSession(c, excludeAuthKeyID, excludeSessionID) || shouldExcludeBusinessAuthKey(c, excludeBusinessAuthKeyID) {
 			excluded++
+			continue
+		}
+		if !sessionSupportsMinimumLayer(c, minLayer) {
+			skipped++
 			continue
 		}
 		if !c.receivesUpdates.Load() {
@@ -1636,8 +1737,12 @@ func (m *SessionManager) pushToUserWithSender(ctx context.Context, userID int64,
 		m.mu.Lock()
 		total = len(m.byUser[userID])
 		for key, c := range m.byUser[userID] {
-			if shouldExcludeSession(c, excludeAuthKeyID, excludeSessionID) {
+			if shouldExcludeSession(c, excludeAuthKeyID, excludeSessionID) || shouldExcludeBusinessAuthKey(c, excludeBusinessAuthKeyID) {
 				excluded++
+				continue
+			}
+			if !sessionSupportsMinimumLayer(c, minLayer) {
+				skipped++
 				continue
 			}
 			if !c.receivesUpdates.Load() {
@@ -1687,6 +1792,9 @@ func (m *SessionManager) pushToUserWithSender(ctx context.Context, userID int64,
 		// bindUserLocked 的 c.userID.Swap）。不复查会把本属于 userID 的 update 投递到
 		// 已易主的连接，构成跨账号泄露。与 AddUserChannelMembership 的同款防御一致。
 		if c.userID.Load() != userID {
+			continue
+		}
+		if shouldExcludeBusinessAuthKey(c, excludeBusinessAuthKeyID) {
 			continue
 		}
 		if err := send(c); err != nil {
@@ -1863,6 +1971,102 @@ func (m *SessionManager) OnlineChannelUserIDs(channelID int64, limit int) []int6
 	return m.onlineChannelUsers(m.byChannel, channelID, limit)
 }
 
+// RefreshChannelSubscription refreshes one public-channel passive-update
+// subscription without replacing the other short-polled channels of the same
+// session. The index is runtime-only and bounded to the official client limit.
+func (m *SessionManager) RefreshChannelSubscription(rawAuthKeyID [8]byte, sessionID, userID, channelID int64, ttl time.Duration) {
+	if userID == 0 || channelID == 0 {
+		return
+	}
+	if ttl <= 0 {
+		ttl = defaultChannelSubscriptionTTL
+	} else if ttl > maxChannelSubscriptionTTL {
+		ttl = maxChannelSubscriptionTTL
+	}
+	key := sessionKey{authKeyID: rawAuthKeyID, sessionID: sessionID}
+	now := time.Now().UnixNano()
+	expiresAt := now + int64(ttl)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.bySession[key]
+	if !ok || c.userID.Load() != userID {
+		return
+	}
+	m.pruneSessionSubscriptionsLocked(key, now)
+	channels := m.bySessionSubscriptions[key]
+	if channels == nil {
+		channels = make(map[int64]int64, 1)
+		m.bySessionSubscriptions[key] = channels
+	}
+	if _, exists := channels[channelID]; !exists && len(channels) >= maxChannelSubscriptionsPerSession {
+		m.log.Warn("Channel passive subscription ignored at per-session cap",
+			zap.String("auth_key_id", sessionKeyLog(rawAuthKeyID)),
+			zap.Int64("session_id", sessionID),
+			zap.Int64("channel_id", channelID),
+			zap.Int("cap", maxChannelSubscriptionsPerSession))
+		return
+	}
+	channels[channelID] = expiresAt
+	sessions := m.bySubscribedChannel[channelID]
+	if sessions == nil {
+		sessions = make(map[sessionKey]channelSubscription)
+		m.bySubscribedChannel[channelID] = sessions
+	}
+	sessions[key] = channelSubscription{userID: userID, expiresAt: expiresAt}
+}
+
+// OnlineChannelSubscriberUserIDs returns users for which at least one live
+// session still holds an unexpired short-poll subscription. The user is
+// deduplicated because passive updates are subsequently pushed account-wide.
+func (m *SessionManager) OnlineChannelSubscriberUserIDs(channelID int64, limit int) []int64 {
+	return m.onlineChannelSubscriberUserIDsExcluding(channelID, nil, limit)
+}
+
+func (m *SessionManager) OnlineChannelSubscriberUserIDsExcluding(channelID int64, exclude map[int64]struct{}, limit int) []int64 {
+	return m.onlineChannelSubscriberUserIDsExcluding(channelID, exclude, limit)
+}
+
+func (m *SessionManager) onlineChannelSubscriberUserIDsExcluding(channelID int64, exclude map[int64]struct{}, limit int) []int64 {
+	if channelID == 0 {
+		return nil
+	}
+	now := time.Now().UnixNano()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sessions := m.bySubscribedChannel[channelID]
+	if len(sessions) == 0 {
+		return nil
+	}
+	out := make([]int64, 0, positiveLimitOrLen(limit, len(sessions)))
+	seen := make(map[int64]struct{}, positiveLimitOrLen(limit, len(sessions)))
+	for key, subscription := range sessions {
+		if subscription.expiresAt <= now {
+			m.removeChannelSubscriptionLocked(key, channelID)
+			continue
+		}
+		if subscription.userID == 0 {
+			continue
+		}
+		if _, ok := exclude[subscription.userID]; ok {
+			continue
+		}
+		c, ok := m.bySession[key]
+		if !ok || c.userID.Load() != subscription.userID {
+			m.removeChannelSubscriptionLocked(key, channelID)
+			continue
+		}
+		if _, ok := seen[subscription.userID]; ok {
+			continue
+		}
+		seen[subscription.userID] = struct{}{}
+		out = append(out, subscription.userID)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
 // ChannelMembershipGeneration 返回该 session 的 membership 索引修订号。
 // 全量同步方必须在读取持久成员列表【之前】采样，并经 SetSessionChannelMemberships
 // 带回比对；session 不在线时返回 0（后续 Set 也会因查不到连接而放弃）。
@@ -1994,14 +2198,17 @@ func (m *SessionManager) OnlineChannelMemberUserIDsExcluding(channelID int64, ex
 	return out
 }
 
-// OnlineChannelIDsSnapshot returns every channel with at least one live joined-member session in
-// strictly ascending order. The global SessionManager lock is held only while copying map keys;
+// OnlineChannelIDsSnapshot returns every channel with at least one live joined-member session or
+// unexpired passive subscriber in strictly ascending order. The global SessionManager lock is held
+// only while copying map keys and pruning expired subscription entries;
 // sorting and all recovery database work happen after unlock. The fixed saturation-recovery actor
 // is the sole caller, so its exceptional-path temporary memory is one int64 slice (peak about 8*C
 // bytes) rather than repeated O(C) scans under the connection/membership lock.
 func (m *SessionManager) OnlineChannelIDsSnapshot() []int64 {
-	m.mu.RLock()
-	out := make([]int64, 0, len(m.byMemberChannel))
+	m.mu.Lock()
+	now := time.Now().UnixNano()
+	seen := make(map[int64]struct{}, len(m.byMemberChannel)+len(m.bySubscribedChannel))
+	out := make([]int64, 0, len(m.byMemberChannel)+len(m.bySubscribedChannel))
 	for channelID, sessions := range m.byMemberChannel {
 		if channelID <= 0 || len(sessions) == 0 {
 			continue
@@ -2016,9 +2223,35 @@ func (m *SessionManager) OnlineChannelIDsSnapshot() []int64 {
 		if !live {
 			continue
 		}
+		seen[channelID] = struct{}{}
 		out = append(out, channelID)
 	}
-	m.mu.RUnlock()
+	for channelID, sessions := range m.bySubscribedChannel {
+		if channelID <= 0 || len(sessions) == 0 {
+			continue
+		}
+		live := false
+		for key, subscription := range sessions {
+			if subscription.expiresAt <= now {
+				m.removeChannelSubscriptionLocked(key, channelID)
+				continue
+			}
+			c, ok := m.bySession[key]
+			if !ok || c.userID.Load() != subscription.userID {
+				m.removeChannelSubscriptionLocked(key, channelID)
+				continue
+			}
+			live = true
+		}
+		if !live {
+			continue
+		}
+		if _, exists := seen[channelID]; exists {
+			continue
+		}
+		out = append(out, channelID)
+	}
+	m.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
 }
@@ -2068,8 +2301,7 @@ func (m *SessionManager) removeLocked(c *Conn, dropPending bool) int64 {
 	if uid != 0 {
 		removeUserIndex(m.byUser, uid, key)
 	}
-	m.clearChannelInterestsLocked(key)
-	m.clearChannelMembershipsLocked(c, key)
+	m.clearSessionChannelIndexesLocked(c, key)
 	if dropPending {
 		m.deletePendingLocked(key)
 	}
@@ -2164,6 +2396,50 @@ func (m *SessionManager) businessAuthKeyCandidatesLocked(authKeyID [8]byte) map[
 
 func (m *SessionManager) clearChannelInterestsLocked(key sessionKey) {
 	m.clearChannelIndexLocked(m.byChannel, m.bySessionChannels, key)
+}
+
+func (m *SessionManager) clearChannelSubscriptionsLocked(key sessionKey) {
+	channels := m.bySessionSubscriptions[key]
+	if len(channels) == 0 {
+		delete(m.bySessionSubscriptions, key)
+		return
+	}
+	for channelID := range channels {
+		sessions := m.bySubscribedChannel[channelID]
+		delete(sessions, key)
+		if len(sessions) == 0 {
+			delete(m.bySubscribedChannel, channelID)
+		}
+	}
+	delete(m.bySessionSubscriptions, key)
+}
+
+func (m *SessionManager) pruneSessionSubscriptionsLocked(key sessionKey, now int64) {
+	channels := m.bySessionSubscriptions[key]
+	for channelID, expiresAt := range channels {
+		if expiresAt <= now {
+			m.removeChannelSubscriptionLocked(key, channelID)
+		}
+	}
+}
+
+func (m *SessionManager) removeChannelSubscriptionLocked(key sessionKey, channelID int64) {
+	channels := m.bySessionSubscriptions[key]
+	delete(channels, channelID)
+	if len(channels) == 0 {
+		delete(m.bySessionSubscriptions, key)
+	}
+	sessions := m.bySubscribedChannel[channelID]
+	delete(sessions, key)
+	if len(sessions) == 0 {
+		delete(m.bySubscribedChannel, channelID)
+	}
+}
+
+func (m *SessionManager) clearSessionChannelIndexesLocked(c *Conn, key sessionKey) {
+	m.clearChannelInterestsLocked(key)
+	m.clearChannelSubscriptionsLocked(key)
+	m.clearChannelMembershipsLocked(c, key)
 }
 
 // clearChannelMembershipsLocked 整体清除某连接的 membership 索引并递增其修订号，
@@ -2354,6 +2630,7 @@ func (m *SessionManager) RunPendingSweeper(ctx context.Context, interval time.Du
 		case <-ticker.C:
 		}
 		m.sweepStalePending()
+		m.sweepLogicalSessions(time.Now())
 	}
 }
 
@@ -2476,6 +2753,24 @@ func shouldExcludeSession(c *Conn, excludeAuthKeyID *[8]byte, excludeSessionID i
 		return true
 	}
 	return c.authKeyID == *excludeAuthKeyID
+}
+
+func shouldExcludeBusinessAuthKey(c *Conn, excludeBusinessAuthKeyID *[8]byte) bool {
+	if c == nil || excludeBusinessAuthKeyID == nil || *excludeBusinessAuthKeyID == ([8]byte{}) {
+		return false
+	}
+	return connUsesBusinessAuthKey(c, *excludeBusinessAuthKeyID)
+}
+
+func sessionSupportsMinimumLayer(c *Conn, minLayer int) bool {
+	if minLayer <= 0 {
+		return true
+	}
+	if c == nil {
+		return false
+	}
+	state := c.LayerProfileState()
+	return state.Origin != LayerProfileUnknown && int(state.Profile) >= minLayer
 }
 
 func sessionKeyLog(id [8]byte) string {

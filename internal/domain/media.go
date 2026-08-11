@@ -12,12 +12,14 @@ import (
 // 字段带 json tag 是为了 store 层可直接 json.Marshal 落 JSONB（消息 media 快照、
 // 文档/照片元数据）。它们是协议无关的纯数据，不是 tg 生成类型。
 
-// MediaBackend 标识 blob 字节实际存放后端。第一阶段只有本地磁盘。
+// MediaBackend 标识 blob 字节实际存放的唯一永久后端。
 type MediaBackend string
 
 const (
 	// MediaBackendLocalFS 表示 blob 字节存在本地磁盘（object_key 为相对路径）。
 	MediaBackendLocalFS MediaBackend = "localfs"
+	// MediaBackendS3 表示 blob 字节存在配置的 S3/MinIO bucket。
+	MediaBackendS3 MediaBackend = "s3"
 )
 
 // FileBlob 是一个可下载的二进制对象的索引项：location_key → 后端/对象键/大小/mime。
@@ -418,7 +420,23 @@ const (
 	MessageMediaKindTodo     MessageMediaKind = "todo"
 	MessageMediaKindStory    MessageMediaKind = "story"
 	MessageMediaKindWebPage  MessageMediaKind = "web_page"
+	MessageMediaKindGiveaway MessageMediaKind = "giveaway"
+	MessageMediaKindInvoice  MessageMediaKind = "invoice"
 )
+
+// MessageGiveaway is the immutable launch-card snapshot shown in the boost
+// peer. Channels contains the boost peer first followed by any additional
+// channels users must join. A results card is a separate lifecycle message.
+type MessageGiveaway struct {
+	OnlyNewSubscribers bool     `json:"only_new_subscribers,omitempty"`
+	WinnersAreVisible  bool     `json:"winners_are_visible,omitempty"`
+	Channels           []int64  `json:"channels"`
+	CountriesISO2      []string `json:"countries_iso2,omitempty"`
+	PrizeDescription   string   `json:"prize_description,omitempty"`
+	Quantity           int      `json:"quantity"`
+	Stars              int64    `json:"stars"`
+	UntilDate          int      `json:"until_date"`
+}
 
 // MessageTodoItem 是清单中的一项（id 为列表内唯一正整数，客户端分配）。
 type MessageTodoItem struct {
@@ -537,6 +555,11 @@ type MessageServiceActionKind string
 
 const (
 	MessageServiceActionSuggestProfilePhoto MessageServiceActionKind = "suggest_profile_photo"
+	// MessageServiceActionHistoryClear 映射 messageActionHistoryClear。私聊
+	// messages.deleteHistory(just_clear) 复用清理开始时的 top box id，把它
+	// 原位转换成 owner-local 服务消息，使 getDialogs/getHistory 在冷启动时
+	// 仍能从真实 top message 重建会话。
+	MessageServiceActionHistoryClear MessageServiceActionKind = "history_clear"
 	// MessageServiceActionPinMessage 映射 messageActionPinMessage：非
 	// pm_oneside 私聊置顶生成的服务消息，被置顶消息经 reply_to 指向。
 	MessageServiceActionPinMessage MessageServiceActionKind = "pin_message"
@@ -558,13 +581,23 @@ const (
 	// MessageServiceActionSetChatTheme 映射 messageActionSetChatTheme：
 	// 私聊双方共享的 chat theme token 变更。
 	MessageServiceActionSetChatTheme MessageServiceActionKind = "set_chat_theme"
+	// MessageServiceActionNoForwardsToggle / Request 映射私聊内容保护的
+	// 状态切换与关闭请求。会话级保护不能写入普通消息的 NoForwards 字段。
+	MessageServiceActionNoForwardsToggle  MessageServiceActionKind = "no_forwards_toggle"
+	MessageServiceActionNoForwardsRequest MessageServiceActionKind = "no_forwards_request"
 	// MessageServiceActionStarGift 映射 messageActionStarGift：收到一份 Star 礼物。
 	// 礼物快照（贴纸/星价）内嵌在 action 里，收礼人无需额外拉取即可渲染气泡。
 	MessageServiceActionStarGift MessageServiceActionKind = "star_gift"
+	// MessageServiceActionGiftStars maps messageActionGiftStars: fiat-purchased
+	// Stars credited directly to a friend, distinct from collectible Star Gifts.
+	MessageServiceActionGiftStars MessageServiceActionKind = "gift_stars"
 	// MessageServiceActionStarGiftUnique maps messageActionStarGiftUnique. The
 	// immutable collectible snapshot is carried by the service message so an
 	// exact replay/difference never depends on mutable catalog state.
-	MessageServiceActionStarGiftUnique MessageServiceActionKind = "star_gift_unique"
+	MessageServiceActionStarGiftUnique        MessageServiceActionKind = "star_gift_unique"
+	MessageServiceActionStarGiftOffer         MessageServiceActionKind = "star_gift_offer"
+	MessageServiceActionStarGiftOfferDeclined MessageServiceActionKind = "star_gift_offer_declined"
+	MessageServiceActionGiftPremium           MessageServiceActionKind = "gift_premium"
 )
 
 // MessagePhoneCallAction 是 messageActionPhoneCall 的协议中立载荷。
@@ -608,78 +641,168 @@ type MessageWebViewDataAction struct {
 type MessageRequestedPeerAction struct {
 	ButtonID int    `json:"button_id"`
 	Peers    []Peer `json:"peers"`
+	// Details is the immutable, permission-gated snapshot delivered to the bot.
+	// It is kept separate from Peers because the sender-side MTProto action only
+	// exposes peer identities, while the bot-side/Bot API view may additionally
+	// expose the requested name, username, and profile photo.
+	Details           []MessageRequestedPeerDetails `json:"details,omitempty"`
+	NameRequested     bool                          `json:"name_requested,omitempty"`
+	UsernameRequested bool                          `json:"username_requested,omitempty"`
+	PhotoRequested    bool                          `json:"photo_requested,omitempty"`
+}
+
+type MessageRequestedPeerDetails struct {
+	Peer      Peer   `json:"peer"`
+	FirstName string `json:"first_name,omitempty"`
+	LastName  string `json:"last_name,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Username  string `json:"username,omitempty"`
+	Photo     *Photo `json:"photo,omitempty"`
+}
+
+// MessageNoForwardsAction 是私聊内容保护 service action 的协议中立载荷。
+// ExpiresAt 只用于 request 的读取时绝对过期投影；toggle 保持为 0。
+type MessageNoForwardsAction struct {
+	PrevValue bool `json:"prev_value"`
+	NewValue  bool `json:"new_value"`
+	Expired   bool `json:"expired,omitempty"`
+	ExpiresAt int  `json:"expires_at,omitempty"`
 }
 
 // MessageServiceAction 是私聊服务消息动作的协议中立表示。
 type MessageServiceAction struct {
-	Kind              MessageServiceActionKind     `json:"kind"`
-	Photo             *Photo                       `json:"photo,omitempty"`
-	Call              *MessagePhoneCallAction      `json:"call,omitempty"`
-	ConferenceCall    *MessageConferenceCallAction `json:"conference_call,omitempty"`
-	BotAllowed        *MessageBotAllowedAction     `json:"bot_allowed,omitempty"`
-	WebViewData       *MessageWebViewDataAction    `json:"web_view_data,omitempty"`
-	RequestedPeer     *MessageRequestedPeerAction  `json:"requested_peer,omitempty"`
-	ChatThemeEmoticon string                       `json:"chat_theme_emoticon,omitempty"`
-	StarGift          *MessageStarGiftAction       `json:"star_gift,omitempty"`
-	StarGiftUnique    *MessageStarGiftUniqueAction `json:"star_gift_unique,omitempty"`
+	Kind                  MessageServiceActionKind            `json:"kind"`
+	Photo                 *Photo                              `json:"photo,omitempty"`
+	Call                  *MessagePhoneCallAction             `json:"call,omitempty"`
+	ConferenceCall        *MessageConferenceCallAction        `json:"conference_call,omitempty"`
+	BotAllowed            *MessageBotAllowedAction            `json:"bot_allowed,omitempty"`
+	WebViewData           *MessageWebViewDataAction           `json:"web_view_data,omitempty"`
+	RequestedPeer         *MessageRequestedPeerAction         `json:"requested_peer,omitempty"`
+	ChatThemeEmoticon     string                              `json:"chat_theme_emoticon,omitempty"`
+	NoForwards            *MessageNoForwardsAction            `json:"no_forwards,omitempty"`
+	StarGift              *MessageStarGiftAction              `json:"star_gift,omitempty"`
+	GiftStars             *MessageGiftStarsAction             `json:"gift_stars,omitempty"`
+	StarGiftUnique        *MessageStarGiftUniqueAction        `json:"star_gift_unique,omitempty"`
+	StarGiftOffer         *MessageStarGiftOfferAction         `json:"star_gift_offer,omitempty"`
+	StarGiftOfferDeclined *MessageStarGiftOfferDeclinedAction `json:"star_gift_offer_declined,omitempty"`
+	GiftPremium           *MessageGiftPremiumAction           `json:"gift_premium,omitempty"`
+}
+
+// MessageGiftPremiumAction is projected as
+// messageActionGiftPremium#48e91302 at the RPC boundary.
+type MessageGiftPremiumAction struct {
+	Currency string             `json:"currency"`
+	Amount   int64              `json:"amount"`
+	Days     int                `json:"days"`
+	Message  PremiumGiftMessage `json:"message,omitempty"`
+}
+
+// MessageGiftStarsAction is the immutable service-message projection. The
+// recipient-only BalanceAfter field is not encoded in messageActionGiftStars;
+// it lets online push and offline difference attach the matching non-PTS
+// updateStarsBalance without querying mutable current state.
+type MessageGiftStarsAction struct {
+	Currency      string `json:"currency"`
+	Amount        int64  `json:"amount"`
+	Stars         int64  `json:"stars"`
+	TransactionID string `json:"transaction_id,omitempty"`
+	BalanceAfter  int64  `json:"balance_after"`
 }
 
 // MessageStarGiftAction 是 messageActionStarGift 的协议中立载荷：内嵌礼物快照（贴纸/星价）
 // 使收礼人无需额外拉取即可渲染。PeerUserID/PeerChannelID 为收礼方；NameHidden 时下发不暴露 from。
 type MessageStarGiftAction struct {
-	GiftID         int64     `json:"gift_id"`
-	Stars          int64     `json:"stars"`
-	ConvertStars   int64     `json:"convert_stars,omitempty"`
-	Title          string    `json:"title,omitempty"`
-	Sticker        *Document `json:"sticker,omitempty"`
-	Message        string    `json:"message,omitempty"`
-	FromUserID     int64     `json:"from_user_id,omitempty"`
-	PeerUserID     int64     `json:"peer_user_id,omitempty"`
-	PeerChannelID  int64     `json:"peer_channel_id,omitempty"`
-	SavedID        int64     `json:"saved_id,omitempty"`
-	NameHidden     bool      `json:"name_hidden,omitempty"`
-	Saved          bool      `json:"saved,omitempty"`
-	Converted      bool      `json:"converted,omitempty"`
-	CanUpgrade     bool      `json:"can_upgrade,omitempty"`
-	PrepaidUpgrade bool      `json:"prepaid_upgrade,omitempty"`
-	UpgradeStars   int64     `json:"upgrade_stars,omitempty"`
-	UpgradeMsgID   int       `json:"upgrade_msg_id,omitempty"`
+	GiftID             int64           `json:"gift_id"`
+	Stars              int64           `json:"stars"`
+	ConvertStars       int64           `json:"convert_stars,omitempty"`
+	Title              string          `json:"title,omitempty"`
+	Sticker            *Document       `json:"sticker,omitempty"`
+	Message            string          `json:"message,omitempty"`
+	MessageEntities    []MessageEntity `json:"message_entities,omitempty"`
+	FromUserID         int64           `json:"from_user_id,omitempty"`
+	PeerUserID         int64           `json:"peer_user_id,omitempty"`
+	PeerChannelID      int64           `json:"peer_channel_id,omitempty"`
+	SavedID            int64           `json:"saved_id,omitempty"`
+	NameHidden         bool            `json:"name_hidden,omitempty"`
+	Saved              bool            `json:"saved,omitempty"`
+	Converted          bool            `json:"converted,omitempty"`
+	CanUpgrade         bool            `json:"can_upgrade,omitempty"`
+	PrepaidUpgrade     bool            `json:"prepaid_upgrade,omitempty"`
+	PrepaidUpgradeHash string          `json:"prepaid_upgrade_hash,omitempty"`
+	UpgradeSeparate    bool            `json:"upgrade_separate,omitempty"`
+	// UpgradePriceStars belongs to the inner StarGift.upgrade_stars field and
+	// is the price of a normal paid upgrade. UpgradeStars below belongs to the
+	// outer messageActionStarGift and is only the amount already prepaid by the
+	// sender. TDesktop uses these two fields to choose the paid vs free flow.
+	UpgradePriceStars int64 `json:"upgrade_price_stars,omitempty"`
+	UpgradeStars      int64 `json:"upgrade_stars,omitempty"`
+	UpgradeMsgID      int   `json:"upgrade_msg_id,omitempty"`
+	GiftMsgID         int   `json:"gift_msg_id,omitempty"`
+	GiftNum           int   `json:"gift_num,omitempty"`
+	AuctionAcquired   bool  `json:"auction_acquired,omitempty"`
+	To                Peer  `json:"to,omitempty"`
 }
 
-// MessageStarGiftUniqueAction is the protocol-neutral payload of an upgrade
-// service message. Commercial transfer/resale/export fields are intentionally
-// absent from the collectibles mainline.
 type MessageStarGiftUniqueAction struct {
-	Gift           UniqueStarGift `json:"gift"`
-	FromUserID     int64          `json:"from_user_id,omitempty"`
-	Peer           Peer           `json:"peer"`
-	SavedID        int64          `json:"saved_id,omitempty"`
-	Upgrade        bool           `json:"upgrade,omitempty"`
-	Saved          bool           `json:"saved,omitempty"`
-	PrepaidUpgrade bool           `json:"prepaid_upgrade,omitempty"`
+	Gift                     UniqueStarGift  `json:"gift"`
+	FromUserID               int64           `json:"from_user_id,omitempty"`
+	Peer                     Peer            `json:"peer"`
+	SavedID                  int64           `json:"saved_id,omitempty"`
+	Upgrade                  bool            `json:"upgrade,omitempty"`
+	Saved                    bool            `json:"saved,omitempty"`
+	PrepaidUpgrade           bool            `json:"prepaid_upgrade,omitempty"`
+	Transferred              bool            `json:"transferred,omitempty"`
+	Refunded                 bool            `json:"refunded,omitempty"`
+	Assigned                 bool            `json:"assigned,omitempty"`
+	FromOffer                bool            `json:"from_offer,omitempty"`
+	Craft                    bool            `json:"craft,omitempty"`
+	CanExportAt              int             `json:"can_export_at,omitempty"`
+	TransferStars            int64           `json:"transfer_stars,omitempty"`
+	ResaleAmount             *StarGiftAmount `json:"resale_amount,omitempty"`
+	CanTransferAt            int             `json:"can_transfer_at,omitempty"`
+	CanResellAt              int             `json:"can_resell_at,omitempty"`
+	DropOriginalDetailsStars int64           `json:"drop_original_details_stars,omitempty"`
+	CanCraftAt               int             `json:"can_craft_at,omitempty"`
+}
+
+type MessageStarGiftOfferAction struct {
+	Gift      UniqueStarGift `json:"gift"`
+	Price     StarGiftAmount `json:"price"`
+	ExpiresAt int            `json:"expires_at"`
+	Accepted  bool           `json:"accepted,omitempty"`
+	Declined  bool           `json:"declined,omitempty"`
+}
+
+type MessageStarGiftOfferDeclinedAction struct {
+	Gift    UniqueStarGift `json:"gift"`
+	Price   StarGiftAmount `json:"price"`
+	Expired bool           `json:"expired,omitempty"`
 }
 
 // MessageMedia 是一条消息媒体载荷的业务表示（落库为消息行上的 JSONB 快照）。
 type MessageMedia struct {
-	Kind          MessageMediaKind      `json:"kind"`
-	Photo         *Photo                `json:"photo,omitempty"`
-	Document      *Document             `json:"document,omitempty"`
-	Contact       *MessageContact       `json:"contact,omitempty"`
-	ServiceAction *MessageServiceAction `json:"service_action,omitempty"`
-	Geo           *MessageGeoPoint      `json:"geo,omitempty"`
-	Venue         *MessageVenue         `json:"venue,omitempty"`
-	Dice          *MessageDice          `json:"dice,omitempty"`
-	Poll          *MessagePoll          `json:"poll,omitempty"`
-	GeoLive       *MessageGeoLive       `json:"geo_live,omitempty"`
-	Todo          *MessageTodo          `json:"todo,omitempty"`
-	Story         *MessageStory         `json:"story,omitempty"`
-	WebPage       *MessageWebPage       `json:"web_page,omitempty"`
-	Spoiler       bool                  `json:"spoiler,omitempty"`
-	TTLSeconds    int                   `json:"ttl_seconds,omitempty"`
-	Nopremium     bool                  `json:"nopremium,omitempty"`
-	Voice         bool                  `json:"voice,omitempty"`
-	Round         bool                  `json:"round,omitempty"`
-	Video         bool                  `json:"video,omitempty"`
+	Kind           MessageMediaKind      `json:"kind"`
+	Photo          *Photo                `json:"photo,omitempty"`
+	LivePhotoVideo *Document             `json:"live_photo_video,omitempty"`
+	Document       *Document             `json:"document,omitempty"`
+	Contact        *MessageContact       `json:"contact,omitempty"`
+	ServiceAction  *MessageServiceAction `json:"service_action,omitempty"`
+	Geo            *MessageGeoPoint      `json:"geo,omitempty"`
+	Venue          *MessageVenue         `json:"venue,omitempty"`
+	Dice           *MessageDice          `json:"dice,omitempty"`
+	Poll           *MessagePoll          `json:"poll,omitempty"`
+	GeoLive        *MessageGeoLive       `json:"geo_live,omitempty"`
+	Todo           *MessageTodo          `json:"todo,omitempty"`
+	Story          *MessageStory         `json:"story,omitempty"`
+	WebPage        *MessageWebPage       `json:"web_page,omitempty"`
+	Giveaway       *MessageGiveaway      `json:"giveaway,omitempty"`
+	Invoice        *PremiumInvoice       `json:"invoice,omitempty"`
+	Spoiler        bool                  `json:"spoiler,omitempty"`
+	TTLSeconds     int                   `json:"ttl_seconds,omitempty"`
+	Nopremium      bool                  `json:"nopremium,omitempty"`
+	Voice          bool                  `json:"voice,omitempty"`
+	Round          bool                  `json:"round,omitempty"`
+	Video          bool                  `json:"video,omitempty"`
 	// InvertMedia 映射 message.invert_media：媒体（典型为链接预览）渲染在文本上方。
 	// 存于媒体快照而非消息行，避免新增消息表列；读时投影为 tg.Message.invert_media。
 	InvertMedia bool `json:"invert_media,omitempty"`

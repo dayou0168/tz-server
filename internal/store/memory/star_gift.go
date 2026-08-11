@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"math/rand/v2"
 	"sort"
 	"strings"
 	"sync"
@@ -96,6 +97,10 @@ func (s *StarGiftStore) CatalogRevision(_ context.Context, revisionID int64) (do
 func (s *StarGiftStore) CreateCatalogRevision(_ context.Context, write domain.StarGiftCatalogWrite) (domain.StarGiftCatalogEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.createCatalogRevisionLocked(write)
+}
+
+func (s *StarGiftStore) createCatalogRevisionLocked(write domain.StarGiftCatalogWrite) (domain.StarGiftCatalogEntry, error) {
 	giftID := write.GiftID
 	if giftID == 0 {
 		s.nextGiftID++
@@ -104,13 +109,66 @@ func (s *StarGiftStore) CreateCatalogRevision(_ context.Context, write domain.St
 		return domain.StarGiftCatalogEntry{}, domain.ErrStarGiftNotFound
 	}
 	s.nextRevID++
-	gift := domain.StarGift{ID: giftID, RevisionID: s.nextRevID, Stars: write.Stars, ConvertStars: write.ConvertStars, Title: write.Title, Sticker: write.Document}
+	gift := domain.StarGift{
+		ID: giftID, RevisionID: s.nextRevID, Stars: write.Stars, ConvertStars: write.ConvertStars,
+		Title: write.Title, Sticker: write.Document,
+		Limited: write.Limited, SoldOut: write.SoldOut, Birthday: write.Birthday,
+		RequirePremium: write.RequirePremium, LimitedPerUser: write.LimitedPerUser,
+		PeerColorAvailable: write.PeerColorAvailable, Auction: write.Auction,
+		AvailabilityRemains: write.AvailabilityRemains, AvailabilityTotal: write.AvailabilityTotal,
+		AvailabilityResale: write.AvailabilityResale, FirstSaleDate: write.FirstSaleDate,
+		LastSaleDate: write.LastSaleDate, ResellMinStars: write.ResellMinStars,
+		ReleasedBy: write.ReleasedBy, PerUserTotal: write.PerUserTotal,
+		PerUserRemains: write.PerUserTotal, LockedUntilDate: write.LockedUntilDate,
+		AuctionSlug: write.AuctionSlug, GiftsPerRound: write.GiftsPerRound,
+		AuctionStartDate: write.AuctionStartDate, UpgradeVariants: write.UpgradeVariants,
+		Background: cloneStarGiftBackground(write.Background),
+	}
 	s.catalog[giftID] = gift
 	s.revisions[gift.RevisionID] = gift
 	s.enabled[giftID] = write.Enabled
 	s.sortOrder[giftID] = write.SortOrder
 	s.animations[giftID] = append([]byte(nil), write.Animation.JSON...)
 	return domain.StarGiftCatalogEntry{Gift: gift, Enabled: write.Enabled, SortOrder: write.SortOrder}, nil
+}
+
+func cloneStarGiftBackground(value *domain.StarGiftBackground) *domain.StarGiftBackground {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func (s *StarGiftStore) CreateCatalogBundle(_ context.Context, write domain.StarGiftCatalogBundleWrite) (domain.StarGiftCatalogBundleResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if write.Collectible != nil {
+		collectibleWrite := *write.Collectible
+		collectibleWrite.GiftID = write.Catalog.GiftID
+		if collectibleWrite.GiftID == 0 {
+			collectibleWrite.GiftID = s.nextGiftID + 1
+		}
+		if err := domain.ValidateStarGiftCollectibleWrite(collectibleWrite); err != nil {
+			return domain.StarGiftCatalogBundleResult{}, err
+		}
+	}
+	entry, err := s.createCatalogRevisionLocked(write.Catalog)
+	if err != nil {
+		return domain.StarGiftCatalogBundleResult{}, err
+	}
+	result := domain.StarGiftCatalogBundleResult{Catalog: entry}
+	if write.Collectible != nil {
+		collectibleWrite := *write.Collectible
+		collectibleWrite.GiftID = entry.Gift.ID
+		revision, err := s.publishCollectibleRevisionLocked(collectibleWrite)
+		if err != nil {
+			return domain.StarGiftCatalogBundleResult{}, err
+		}
+		result.Collectible = &revision
+		result.Catalog.Gift = s.catalog[entry.Gift.ID]
+	}
+	return result, nil
 }
 
 func (s *StarGiftStore) SetCatalogEnabled(_ context.Context, giftID int64, enabled bool) (bool, error) {
@@ -148,6 +206,10 @@ func (s *StarGiftStore) PublishCollectibleRevision(_ context.Context, write doma
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.publishCollectibleRevisionLocked(write)
+}
+
+func (s *StarGiftStore) publishCollectibleRevisionLocked(write domain.StarGiftCollectibleWrite) (domain.StarGiftCollectibleRevision, error) {
 	if _, ok := s.catalog[write.GiftID]; !ok {
 		return domain.StarGiftCollectibleRevision{}, domain.ErrStarGiftNotFound
 	}
@@ -156,7 +218,8 @@ func (s *StarGiftStore) PublishCollectibleRevision(_ context.Context, write doma
 		ID: previous.ID + 1, GiftID: write.GiftID, Revision: previous.Revision + 1,
 		UpgradeStars: write.UpgradeStars, SupplyTotal: write.SupplyTotal,
 		SlugPrefix: strings.ToLower(strings.TrimSpace(write.SlugPrefix)), Published: true,
-		CreatedBy: write.Actor,
+		CreatedBy:      write.Actor,
+		OfficialGiftID: write.OfficialGiftID, SourceManifestSHA256: append([]byte(nil), write.SourceManifestSHA256...),
 	}
 	if revision.ID == 1 {
 		revision.ID = write.GiftID*1000 + 1
@@ -189,6 +252,20 @@ func (s *StarGiftStore) ActiveCollectibleRevision(_ context.Context, giftID int6
 	defer s.mu.Unlock()
 	revision, ok := s.collectibles[giftID]
 	return cloneCollectibleRevision(revision), ok, nil
+}
+
+func (s *StarGiftStore) ActiveCollectibleProjection(_ context.Context, giftID int64, samplePerKind int) (domain.StarGiftCollectibleRevision, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	revision, ok := s.collectibles[giftID]
+	if !ok {
+		return domain.StarGiftCollectibleRevision{}, false, nil
+	}
+	projection := cloneCollectibleRevision(revision)
+	projection.Models = projectCollectibleAttributes(projection.Models, domain.StarGiftCollectibleModel, samplePerKind)
+	projection.Patterns = projectCollectibleAttributes(projection.Patterns, domain.StarGiftCollectiblePattern, samplePerKind)
+	projection.Backdrops = projectCollectibleAttributes(projection.Backdrops, domain.StarGiftCollectibleBackdrop, samplePerKind)
+	return projection, true, nil
 }
 
 func (s *StarGiftStore) CollectibleAvailability(_ context.Context, giftIDs []int64) (map[int64]domain.StarGiftCollectibleAvailability, error) {
@@ -263,6 +340,25 @@ func (s *StarGiftStore) UniqueByIDs(_ context.Context, uniqueGiftIDs []int64) (m
 	return out, nil
 }
 
+func (s *StarGiftStore) ListUniqueByOwner(_ context.Context, owner domain.Peer, limit int) ([]domain.UniqueStarGift, error) {
+	if owner.ID <= 0 || limit <= 0 {
+		return []domain.UniqueStarGift{}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]domain.UniqueStarGift, 0, min(limit, len(s.uniqueByID)))
+	for _, gift := range s.uniqueByID {
+		if gift.Owner == owner && !gift.Burned && gift.OwnerAddress == "" {
+			out = append(out, gift)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (s *StarGiftStore) Create(_ context.Context, gift domain.SavedStarGift) (int64, error) {
 	if !validSavedStarGift(gift) {
 		return 0, domain.ErrStarGiftInvalid
@@ -275,6 +371,7 @@ func (s *StarGiftStore) Create(_ context.Context, gift domain.SavedStarGift) (in
 		gift.SavedID = gift.ID
 	}
 	gift.Converted = false
+	gift.LifecycleStatus = domain.StarGiftLifecycleActive
 	s.gifts = append(s.gifts, gift)
 	return gift.ID, nil
 }
@@ -297,7 +394,7 @@ func (s *StarGiftStore) ListByOwnerFiltered(_ context.Context, filter domain.Sav
 	defer s.mu.Unlock()
 	matched := make([]domain.SavedStarGift, 0)
 	for _, g := range s.gifts {
-		if g.Owner != owner || g.Converted {
+		if g.Owner != owner || !g.LifecycleStatus.Live() {
 			continue
 		}
 		if filter.ExcludeUnsaved && g.Unsaved {
@@ -329,28 +426,51 @@ func (s *StarGiftStore) ListByOwnerFiltered(_ context.Context, filter domain.Sav
 		}
 		matched = append(matched, g)
 	}
-	sort.Slice(matched, func(i, j int) bool { return matched[i].ID > matched[j].ID })
+	profileOrder := filter.CollectionID == 0
+	sort.Slice(matched, func(i, j int) bool {
+		if profileOrder {
+			iPinned := matched[i].PinnedOrder > 0
+			jPinned := matched[j].PinnedOrder > 0
+			if iPinned != jPinned {
+				return iPinned
+			}
+			if iPinned && matched[i].PinnedOrder != matched[j].PinnedOrder {
+				return matched[i].PinnedOrder < matched[j].PinnedOrder
+			}
+		}
+		return matched[i].ID > matched[j].ID
+	})
 	page := domain.SavedStarGiftPage{Count: len(matched)}
-	cursor, hasCursor := domain.DecodeStarGiftCursor(offset)
-	out := make([]domain.SavedStarGift, 0, limit)
+	cursor, hasCursor := domain.DecodeSavedStarGiftListCursor(offset)
+	out := make([]domain.SavedStarGift, 0, limit+1)
 	for _, g := range matched {
-		if hasCursor && g.ID >= cursor {
-			continue
+		if hasCursor {
+			if profileOrder {
+				if cursor.PinnedOrder > 0 {
+					if g.PinnedOrder > 0 && (g.PinnedOrder < cursor.PinnedOrder ||
+						g.PinnedOrder == cursor.PinnedOrder && g.ID >= cursor.ID) {
+						continue
+					}
+				} else if g.PinnedOrder > 0 || g.ID >= cursor.ID {
+					continue
+				}
+			} else if g.ID >= cursor.ID {
+				continue
+			}
 		}
 		out = append(out, g)
-		if len(out) == limit {
+		if len(out) == limit+1 {
 			break
 		}
 	}
-	if len(out) == limit {
-		// 还有更早的则给下一页游标。
-		last := out[len(out)-1].ID
-		for _, g := range matched {
-			if g.ID < last {
-				page.NextOffset = domain.EncodeStarGiftCursor(last)
-				break
-			}
+	if len(out) > limit {
+		out = out[:limit]
+		last := out[len(out)-1]
+		pinnedOrder := 0
+		if profileOrder {
+			pinnedOrder = last.PinnedOrder
 		}
+		page.NextOffset = domain.EncodeSavedStarGiftListCursor(pinnedOrder, last.ID)
 	}
 	page.Gifts = out
 	return page, nil
@@ -370,7 +490,7 @@ func (s *StarGiftStore) ResolveSavedIDs(_ context.Context, owner domain.Peer, re
 		}
 		var id int64
 		for _, gift := range s.gifts {
-			if savedStarGiftMatchesRef(gift, ref) && !gift.Converted {
+			if s.savedStarGiftMatchesRef(gift, ref) && gift.LifecycleStatus.Live() {
 				id = gift.ID
 				break
 			}
@@ -394,11 +514,15 @@ func (s *StarGiftStore) GetByRef(_ context.Context, ref domain.SavedStarGiftRef)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, g := range s.gifts {
-		if savedStarGiftMatchesRef(g, ref) {
+		if s.savedStarGiftMatchesRef(g, ref) {
 			return g, true, nil
 		}
 	}
 	return domain.SavedStarGift{}, false, nil
+}
+
+func (s *StarGiftStore) ResolveUserMessageRef(_ context.Context, _ int64, _ int) (domain.SavedStarGiftRef, bool, error) {
+	return domain.SavedStarGiftRef{}, false, nil
 }
 
 func (s *StarGiftStore) CountByOwner(_ context.Context, owner domain.Peer) (int, error) {
@@ -409,7 +533,7 @@ func (s *StarGiftStore) CountByOwner(_ context.Context, owner domain.Peer) (int,
 	defer s.mu.Unlock()
 	n := 0
 	for _, g := range s.gifts {
-		if g.Owner == owner && !g.Converted && !g.Unsaved {
+		if g.Owner == owner && g.LifecycleStatus.Live() && !g.Unsaved {
 			n++
 		}
 	}
@@ -423,8 +547,17 @@ func (s *StarGiftStore) SetUnsaved(_ context.Context, ref domain.SavedStarGiftRe
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.gifts {
-		if savedStarGiftMatchesRef(s.gifts[i], ref) && !s.gifts[i].Converted {
+		if s.savedStarGiftMatchesRef(s.gifts[i], ref) && s.gifts[i].LifecycleStatus.Live() {
 			s.gifts[i].Unsaved = unsaved
+			if unsaved && s.gifts[i].PinnedOrder > 0 {
+				removedOrder := s.gifts[i].PinnedOrder
+				s.gifts[i].PinnedOrder = 0
+				for j := range s.gifts {
+					if s.gifts[j].Owner == ref.Owner && s.gifts[j].PinnedOrder > removedOrder {
+						s.gifts[j].PinnedOrder--
+					}
+				}
+			}
 			return true, nil
 		}
 	}
@@ -438,7 +571,7 @@ func (s *StarGiftStore) MarkConverted(_ context.Context, ref domain.SavedStarGif
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.gifts {
-		if savedStarGiftMatchesRef(s.gifts[i], ref) {
+		if s.savedStarGiftMatchesRef(s.gifts[i], ref) {
 			if s.gifts[i].UniqueGiftID != 0 {
 				return domain.SavedStarGift{}, domain.ErrStarGiftAlreadyUpgraded
 			}
@@ -446,6 +579,7 @@ func (s *StarGiftStore) MarkConverted(_ context.Context, ref domain.SavedStarGif
 				return domain.SavedStarGift{}, domain.ErrStarGiftAlreadyConverted
 			}
 			s.gifts[i].Converted = true
+			s.gifts[i].LifecycleStatus = domain.StarGiftLifecycleConverted
 			s.gifts[i].Unsaved = true
 			s.gifts[i].PinnedOrder = 0
 			for collectionIndex := range s.collections[ref.Owner] {
@@ -595,9 +729,15 @@ func (s *StarGiftStore) ReorderCollections(_ context.Context, owner domain.Peer,
 func (s *StarGiftStore) SetPinned(_ context.Context, owner domain.Peer, savedGiftIDs []int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(savedGiftIDs) > domain.MaxPinnedStarGifts {
+		return domain.ErrStarGiftCollectibleInvalid
+	}
 	ids, err := s.validCollectionGiftIDsLocked(owner, savedGiftIDs)
 	if err != nil {
 		return err
+	}
+	if len(ids) != len(savedGiftIDs) {
+		return domain.ErrStarGiftCollectibleInvalid
 	}
 	order := make(map[int64]int, len(ids))
 	for i, id := range ids {
@@ -606,6 +746,9 @@ func (s *StarGiftStore) SetPinned(_ context.Context, owner domain.Peer, savedGif
 	for i := range s.gifts {
 		if s.gifts[i].Owner == owner {
 			s.gifts[i].PinnedOrder = order[s.gifts[i].ID]
+			if s.gifts[i].PinnedOrder > 0 {
+				s.gifts[i].Unsaved = false
+			}
 		}
 	}
 	return nil
@@ -640,7 +783,7 @@ func (s *StarGiftStore) validCollectionGiftIDsLocked(owner domain.Peer, ids []in
 		}
 		valid := false
 		for _, gift := range s.gifts {
-			if gift.ID == id && gift.Owner == owner && !gift.Converted {
+			if gift.ID == id && gift.Owner == owner && gift.LifecycleStatus.Live() {
 				valid = true
 				break
 			}
@@ -707,6 +850,7 @@ func cloneCollectibleAttribute(in domain.StarGiftCollectibleAttribute) domain.St
 
 func cloneCollectibleRevision(in domain.StarGiftCollectibleRevision) domain.StarGiftCollectibleRevision {
 	out := in
+	out.SourceManifestSHA256 = append([]byte(nil), in.SourceManifestSHA256...)
 	clone := func(attributes []domain.StarGiftCollectibleAttribute) []domain.StarGiftCollectibleAttribute {
 		copy := make([]domain.StarGiftCollectibleAttribute, len(attributes))
 		for i, attribute := range attributes {
@@ -717,6 +861,34 @@ func cloneCollectibleRevision(in domain.StarGiftCollectibleRevision) domain.Star
 	out.Models = clone(in.Models)
 	out.Patterns = clone(in.Patterns)
 	out.Backdrops = clone(in.Backdrops)
+	return out
+}
+
+func projectCollectibleAttributes(in []domain.StarGiftCollectibleAttribute, kind domain.StarGiftCollectibleAttributeKind, samplePerKind int) []domain.StarGiftCollectibleAttribute {
+	out := in
+	if samplePerKind > 0 {
+		out = make([]domain.StarGiftCollectibleAttribute, 0, len(in))
+		for _, attribute := range in {
+			if attribute.RarityKind != domain.StarGiftRarityPermille || attribute.RarityPermille <= 0 ||
+				(kind == domain.StarGiftCollectibleModel && attribute.Crafted) {
+				continue
+			}
+			out = append(out, attribute)
+		}
+		for i := 0; i < len(out) && i < samplePerKind; i++ {
+			j := i + rand.IntN(len(out)-i)
+			out[i], out[j] = out[j], out[i]
+		}
+		if len(out) > samplePerKind {
+			out = out[:samplePerKind]
+		}
+	}
+	for i := range out {
+		if out[i].Animation != nil {
+			out[i].Animation.JSON = nil
+			out[i].Animation.TGS = nil
+		}
+	}
 	return out
 }
 
@@ -747,9 +919,13 @@ func validStarGiftOwner(owner domain.Peer) bool {
 	return owner.ID != 0 && (owner.Type == domain.PeerTypeUser || owner.Type == domain.PeerTypeChannel)
 }
 
-func savedStarGiftMatchesRef(g domain.SavedStarGift, ref domain.SavedStarGiftRef) bool {
+func (s *StarGiftStore) savedStarGiftMatchesRef(g domain.SavedStarGift, ref domain.SavedStarGiftRef) bool {
 	if g.Owner != ref.Owner {
 		return false
+	}
+	if ref.Slug != "" {
+		uniqueID, ok := s.uniqueBySlug[strings.ToLower(strings.TrimSpace(ref.Slug))]
+		return ok && uniqueID != 0 && g.UniqueGiftID == uniqueID
 	}
 	switch ref.Owner.Type {
 	case domain.PeerTypeUser:

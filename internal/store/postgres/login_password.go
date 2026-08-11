@@ -82,7 +82,7 @@ WHERE id = $1`, row.ID, passwordHash, changedAt.UTC()); err != nil {
 		return domain.User{}, fmt.Errorf("set initial login password: %w", err)
 	}
 	if usernameLower := strings.ToLower(row.Username); usernameLower != "" {
-		if err := replacePeerUsernameTx(ctx, tx, peerUsernameTypeUser, row.ID, usernameLower); err != nil {
+		if err := replacePeerUsernameTx(ctx, tx, peerUsernameTypeUser, row.ID, row.Username, usernameLower); err != nil {
 			return domain.User{}, err
 		}
 	}

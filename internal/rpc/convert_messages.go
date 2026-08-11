@@ -1,7 +1,10 @@
 package rpc
 
 import (
+	"time"
+
 	"github.com/iamxvbaba/td/tg"
+
 	"telesrv/internal/domain"
 )
 
@@ -112,7 +115,7 @@ func tgMessage(m domain.Message) tg.MessageClass {
 			msg.SetInvertMedia(true)
 		}
 	}
-	// reply_markup（bot inline keyboard）：仅普通 tg.Message 携带（service 消息不带）。
+	// reply_markup（bot reply/inline keyboard）：仅普通 tg.Message 携带（service 消息不带）。
 	if markup := tgReplyMarkup(m.ReplyMarkup); markup != nil {
 		msg.SetReplyMarkup(markup)
 	}
@@ -134,6 +137,8 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
 		return nil
 	}
 	switch m.ServiceAction.Kind {
+	case domain.MessageServiceActionHistoryClear:
+		return &tg.MessageActionHistoryClear{}
 	case domain.MessageServiceActionSuggestProfilePhoto:
 		if m.ServiceAction.Photo == nil || m.ServiceAction.Photo.ID == 0 {
 			return &tg.MessageActionEmpty{}
@@ -144,6 +149,25 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
 	case domain.MessageServiceActionSetChatTheme:
 		return &tg.MessageActionSetChatTheme{
 			Theme: &tg.ChatTheme{Emoticon: m.ServiceAction.ChatThemeEmoticon},
+		}
+	case domain.MessageServiceActionNoForwardsToggle:
+		action := m.ServiceAction.NoForwards
+		if action == nil {
+			return &tg.MessageActionEmpty{}
+		}
+		return &tg.MessageActionNoForwardsToggle{
+			PrevValue: action.PrevValue,
+			NewValue:  action.NewValue,
+		}
+	case domain.MessageServiceActionNoForwardsRequest:
+		action := m.ServiceAction.NoForwards
+		if action == nil {
+			return &tg.MessageActionEmpty{}
+		}
+		return &tg.MessageActionNoForwardsRequest{
+			Expired:   action.Expired || (action.ExpiresAt > 0 && int(time.Now().Unix()) >= action.ExpiresAt),
+			PrevValue: action.PrevValue,
+			NewValue:  action.NewValue,
 		}
 	case domain.MessageServiceActionPhoneCall:
 		if m.ServiceAction.Call == nil {
@@ -211,7 +235,7 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
 		if msg.Out {
 			return &tg.MessageActionRequestedPeerSentMe{
 				ButtonID: shared.ButtonID,
-				Peers:    tgRequestedPeers(shared.Peers),
+				Peers:    tgRequestedPeers(shared),
 			}
 		}
 		return &tg.MessageActionRequestedPeer{
@@ -219,29 +243,124 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
 			Peers:    tgPeerList(shared.Peers),
 		}
 	case domain.MessageServiceActionStarGift:
-		return tgMessageActionStarGift(m.ServiceAction.StarGift)
+		return tgMessageActionStarGiftForViewer(m.ServiceAction.StarGift, msg.OwnerUserID)
+	case domain.MessageServiceActionGiftStars:
+		action := m.ServiceAction.GiftStars
+		if action == nil || action.Currency == "" || action.Amount <= 0 || action.Stars <= 0 {
+			return &tg.MessageActionEmpty{}
+		}
+		out := &tg.MessageActionGiftStars{
+			Currency: action.Currency,
+			Amount:   action.Amount,
+			Stars:    action.Stars,
+		}
+		// Telegram only exposes the provider transaction id to the receiver.
+		if !msg.Out && action.TransactionID != "" {
+			out.SetTransactionID(action.TransactionID)
+		}
+		return out
 	case domain.MessageServiceActionStarGiftUnique:
-		action := m.ServiceAction.StarGiftUnique
+		return tgMessageActionStarGiftUniqueForViewer(m.ServiceAction.StarGiftUnique, msg.OwnerUserID)
+	case domain.MessageServiceActionStarGiftOffer:
+		action := m.ServiceAction.StarGiftOffer
 		if action == nil {
 			return &tg.MessageActionEmpty{}
 		}
-		out := &tg.MessageActionStarGiftUnique{
-			Upgrade: action.Upgrade, Saved: action.Saved, PrepaidUpgrade: action.PrepaidUpgrade,
-			Gift: tgUniqueStarGift(action.Gift),
+		return &tg.MessageActionStarGiftPurchaseOffer{Accepted: action.Accepted, Declined: action.Declined,
+			Gift: tgUniqueStarGift(action.Gift), Price: tgStarGiftAmount(action.Price), ExpiresAt: action.ExpiresAt}
+	case domain.MessageServiceActionStarGiftOfferDeclined:
+		action := m.ServiceAction.StarGiftOfferDeclined
+		if action == nil {
+			return &tg.MessageActionEmpty{}
 		}
-		if action.FromUserID != 0 {
-			out.SetFromID(&tg.PeerUser{UserID: action.FromUserID})
+		return &tg.MessageActionStarGiftPurchaseOfferDeclined{Expired: action.Expired,
+			Gift: tgUniqueStarGift(action.Gift), Price: tgStarGiftAmount(action.Price)}
+	case domain.MessageServiceActionGiftPremium:
+		action := m.ServiceAction.GiftPremium
+		if action == nil || action.Currency == "" || action.Amount <= 0 || action.Days <= 0 {
+			return &tg.MessageActionEmpty{}
 		}
-		if peer := tgPeer(action.Peer); peer != nil {
-			out.SetPeer(peer)
+		out := &tg.MessageActionGiftPremium{
+			Currency: action.Currency,
+			Amount:   action.Amount,
+			Days:     action.Days,
 		}
-		if action.SavedID != 0 {
-			out.SetSavedID(action.SavedID)
+		if action.Message.Text != "" {
+			out.SetMessage(tg.TextWithEntities{
+				Text:     action.Message.Text,
+				Entities: tgMessageEntities(action.Message.Entities),
+			})
 		}
 		return out
 	default:
 		return &tg.MessageActionEmpty{}
 	}
+}
+
+func tgMessageActionStarGiftUnique(action *domain.MessageStarGiftUniqueAction) tg.MessageActionClass {
+	if action == nil {
+		return &tg.MessageActionEmpty{}
+	}
+	out := &tg.MessageActionStarGiftUnique{
+		Upgrade: action.Upgrade, Saved: action.Saved, PrepaidUpgrade: action.PrepaidUpgrade,
+		Transferred: action.Transferred, Refunded: action.Refunded, Assigned: action.Assigned,
+		FromOffer: action.FromOffer, Craft: action.Craft,
+		Gift: tgUniqueStarGift(action.Gift),
+	}
+	if action.CanExportAt > 0 {
+		out.SetCanExportAt(action.CanExportAt)
+	}
+	if action.TransferStars > 0 {
+		out.SetTransferStars(action.TransferStars)
+	}
+	if action.ResaleAmount != nil {
+		out.SetResaleAmount(tgStarGiftAmount(*action.ResaleAmount))
+	}
+	if action.CanTransferAt > 0 {
+		out.SetCanTransferAt(action.CanTransferAt)
+	}
+	if action.CanResellAt > 0 {
+		out.SetCanResellAt(action.CanResellAt)
+	}
+	if action.DropOriginalDetailsStars > 0 {
+		out.SetDropOriginalDetailsStars(action.DropOriginalDetailsStars)
+	}
+	// Channel Craft is not executable yet. Gate on the authoritative gift owner
+	// as a final wire boundary so historical JSON/admin-log actions or a future
+	// constructor cannot accidentally expose Android's Craft entry marker.
+	if action.Gift.Owner.Type == domain.PeerTypeUser && action.CanCraftAt > 0 {
+		out.SetCanCraftAt(action.CanCraftAt)
+	}
+	if action.FromUserID != 0 {
+		out.SetFromID(&tg.PeerUser{UserID: action.FromUserID})
+	}
+	if peer := tgPeer(action.Peer); peer != nil {
+		out.SetPeer(peer)
+	}
+	if action.SavedID != 0 {
+		out.SetSavedID(action.SavedID)
+	}
+	return out
+}
+
+// tgMessageActionStarGiftUniqueForViewer keeps owner-only lifecycle controls off
+// the sender's mirror service message. Without this projection the sender sees
+// actions such as "remove original details" and submits a slug that correctly
+// belongs to the recipient, which then fails with PEER_ID_INVALID.
+func tgMessageActionStarGiftUniqueForViewer(action *domain.MessageStarGiftUniqueAction, viewerUserID int64) tg.MessageActionClass {
+	if action == nil || viewerUserID <= 0 || action.Gift.Owner.Type != domain.PeerTypeUser ||
+		action.Gift.Owner.ID == viewerUserID {
+		return tgMessageActionStarGiftUnique(action)
+	}
+	projected := *action
+	projected.CanExportAt = 0
+	projected.TransferStars = 0
+	projected.ResaleAmount = nil
+	projected.CanTransferAt = 0
+	projected.CanResellAt = 0
+	projected.DropOriginalDetailsStars = 0
+	projected.CanCraftAt = 0
+	return tgMessageActionStarGiftUnique(&projected)
 }
 
 func tgPeerList(peers []domain.Peer) []tg.PeerClass {
@@ -254,14 +373,43 @@ func tgPeerList(peers []domain.Peer) []tg.PeerClass {
 	return out
 }
 
-func tgRequestedPeers(peers []domain.Peer) []tg.RequestedPeerClass {
-	out := make([]tg.RequestedPeerClass, 0, len(peers))
-	for _, peer := range peers {
+func tgRequestedPeers(action *domain.MessageRequestedPeerAction) []tg.RequestedPeerClass {
+	if action == nil {
+		return nil
+	}
+	details := make(map[domain.Peer]domain.MessageRequestedPeerDetails, len(action.Details))
+	for _, detail := range action.Details {
+		details[detail.Peer] = detail
+	}
+	out := make([]tg.RequestedPeerClass, 0, len(action.Peers))
+	for _, peer := range action.Peers {
+		detail := details[peer]
 		switch peer.Type {
 		case domain.PeerTypeUser:
-			out = append(out, &tg.RequestedPeerUser{UserID: peer.ID})
+			item := &tg.RequestedPeerUser{UserID: peer.ID}
+			if action.NameRequested {
+				item.SetFirstName(detail.FirstName)
+				item.SetLastName(detail.LastName)
+			}
+			if action.UsernameRequested {
+				item.SetUsername(detail.Username)
+			}
+			if action.PhotoRequested && detail.Photo != nil {
+				item.SetPhoto(tgPhoto(*detail.Photo))
+			}
+			out = append(out, item)
 		case domain.PeerTypeChannel:
-			out = append(out, &tg.RequestedPeerChannel{ChannelID: peer.ID})
+			item := &tg.RequestedPeerChannel{ChannelID: peer.ID}
+			if action.NameRequested {
+				item.SetTitle(detail.Title)
+			}
+			if action.UsernameRequested {
+				item.SetUsername(detail.Username)
+			}
+			if action.PhotoRequested && detail.Photo != nil {
+				item.SetPhoto(tgPhoto(*detail.Photo))
+			}
+			out = append(out, item)
 		}
 	}
 	return out
@@ -371,6 +519,9 @@ func tgMessageReactions(viewerUserID int64, in *domain.ChannelMessageReactions) 
 	}
 	if in.CanSeeList {
 		out.SetCanSeeList(true)
+	}
+	if in.AsTags {
+		out.SetReactionsAsTags(true)
 	}
 	for _, item := range in.Results {
 		reaction := tgMessageReaction(item.Reaction)

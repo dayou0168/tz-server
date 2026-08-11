@@ -538,9 +538,15 @@ base AS NOT MATERIALIZED (
       OR (m.peer_type = sqlc.arg(peer_type)::text AND m.peer_id = sqlc.arg(peer_id)::bigint)
     )
     AND (
+      NOT sqlc.arg(restrict_peer_ids)::boolean
+      OR (m.peer_type = 'user' AND m.peer_id = ANY(sqlc.arg(peer_ids)::bigint[]))
+    )
+    AND (
       sqlc.arg(query)::text = ''
       OR m.body ILIKE ('%' || sqlc.arg(query)::text || '%')
     )
+    AND (sqlc.arg(min_date)::int <= 0 OR m.message_date > sqlc.arg(min_date)::int)
+    AND (sqlc.arg(max_date)::int <= 0 OR m.message_date < sqlc.arg(max_date)::int)
     AND (sqlc.arg(max_id)::int <= 0 OR m.box_id < sqlc.arg(max_id)::int)
     AND (sqlc.arg(min_id)::int <= 0 OR m.box_id > sqlc.arg(min_id)::int)
     AND (NOT sqlc.arg(pinned_only)::boolean OR m.pinned)
@@ -557,8 +563,31 @@ base AS NOT MATERIALIZED (
       )
     )
     AND (
+      NOT sqlc.arg(phone_calls_only)::boolean
+      OR m.media #>> '{service_action,kind}' = 'phone_call'
+    )
+    AND (
+      NOT sqlc.arg(missed_phone_calls_only)::boolean
+      OR (
+        NOT m.outgoing
+        AND m.media #>> '{service_action,kind}' = 'phone_call'
+        AND m.media #>> '{service_action,call,reason}' = 'missed'
+      )
+    )
+    AND (
       sqlc.arg(saved_peer_type)::text = ''
       OR (m.saved_peer_type = sqlc.arg(saved_peer_type)::text AND m.saved_peer_id = sqlc.arg(saved_peer_id)::bigint)
+    )
+    AND (
+      cardinality(sqlc.arg(saved_reaction_keys)::text[]) = 0
+      OR EXISTS (
+        SELECT 1
+        FROM saved_message_reaction_tags tag
+        WHERE tag.user_id = m.owner_user_id
+          AND tag.message_box_id = m.box_id
+          AND (tag.reaction_type || ':' || tag.reaction_value)
+              = ANY(sqlc.arg(saved_reaction_keys)::text[])
+      )
     )
 ),
 total AS (
@@ -799,9 +828,15 @@ WHERE m.owner_user_id = sqlc.arg(owner_user_id)::bigint
     OR (m.peer_type = sqlc.arg(peer_type)::text AND m.peer_id = sqlc.arg(peer_id)::bigint)
   )
   AND (
+    NOT sqlc.arg(restrict_peer_ids)::boolean
+    OR (m.peer_type = 'user' AND m.peer_id = ANY(sqlc.arg(peer_ids)::bigint[]))
+  )
+  AND (
     sqlc.arg(query)::text = ''
     OR m.body ILIKE ('%' || sqlc.arg(query)::text || '%')
   )
+  AND (sqlc.arg(min_date)::int <= 0 OR m.message_date > sqlc.arg(min_date)::int)
+  AND (sqlc.arg(max_date)::int <= 0 OR m.message_date < sqlc.arg(max_date)::int)
   AND (sqlc.arg(max_id)::int <= 0 OR m.box_id < sqlc.arg(max_id)::int)
   AND (sqlc.arg(min_id)::int <= 0 OR m.box_id > sqlc.arg(min_id)::int)
   AND (NOT sqlc.arg(pinned_only)::boolean OR m.pinned)
@@ -818,8 +853,31 @@ WHERE m.owner_user_id = sqlc.arg(owner_user_id)::bigint
     )
   )
   AND (
+    NOT sqlc.arg(phone_calls_only)::boolean
+    OR m.media #>> '{service_action,kind}' = 'phone_call'
+  )
+  AND (
+    NOT sqlc.arg(missed_phone_calls_only)::boolean
+    OR (
+      NOT m.outgoing
+      AND m.media #>> '{service_action,kind}' = 'phone_call'
+      AND m.media #>> '{service_action,call,reason}' = 'missed'
+    )
+  )
+  AND (
     sqlc.arg(saved_peer_type)::text = ''
     OR (m.saved_peer_type = sqlc.arg(saved_peer_type)::text AND m.saved_peer_id = sqlc.arg(saved_peer_id)::bigint)
+  )
+  AND (
+    cardinality(sqlc.arg(saved_reaction_keys)::text[]) = 0
+    OR EXISTS (
+      SELECT 1
+      FROM saved_message_reaction_tags tag
+      WHERE tag.user_id = m.owner_user_id
+        AND tag.message_box_id = m.box_id
+        AND (tag.reaction_type || ':' || tag.reaction_value)
+            = ANY(sqlc.arg(saved_reaction_keys)::text[])
+    )
   )
   AND (
     (sqlc.arg(offset_date)::int > 0 AND m.message_date < sqlc.arg(offset_date)::int)
@@ -841,9 +899,15 @@ WHERE m.owner_user_id = sqlc.arg(owner_user_id)::bigint
     OR (m.peer_type = sqlc.arg(peer_type)::text AND m.peer_id = sqlc.arg(peer_id)::bigint)
   )
   AND (
+    NOT sqlc.arg(restrict_peer_ids)::boolean
+    OR (m.peer_type = 'user' AND m.peer_id = ANY(sqlc.arg(peer_ids)::bigint[]))
+  )
+  AND (
     sqlc.arg(query)::text = ''
     OR m.body ILIKE ('%' || sqlc.arg(query)::text || '%')
   )
+  AND (sqlc.arg(min_date)::int <= 0 OR m.message_date > sqlc.arg(min_date)::int)
+  AND (sqlc.arg(max_date)::int <= 0 OR m.message_date < sqlc.arg(max_date)::int)
   AND (sqlc.arg(max_id)::int <= 0 OR m.box_id < sqlc.arg(max_id)::int)
   AND (sqlc.arg(min_id)::int <= 0 OR m.box_id > sqlc.arg(min_id)::int)
   AND (NOT sqlc.arg(pinned_only)::boolean OR m.pinned)
@@ -860,8 +924,31 @@ WHERE m.owner_user_id = sqlc.arg(owner_user_id)::bigint
     )
   )
   AND (
+    NOT sqlc.arg(phone_calls_only)::boolean
+    OR m.media #>> '{service_action,kind}' = 'phone_call'
+  )
+  AND (
+    NOT sqlc.arg(missed_phone_calls_only)::boolean
+    OR (
+      NOT m.outgoing
+      AND m.media #>> '{service_action,kind}' = 'phone_call'
+      AND m.media #>> '{service_action,call,reason}' = 'missed'
+    )
+  )
+  AND (
     sqlc.arg(saved_peer_type)::text = ''
     OR (m.saved_peer_type = sqlc.arg(saved_peer_type)::text AND m.saved_peer_id = sqlc.arg(saved_peer_id)::bigint)
+  )
+  AND (
+    cardinality(sqlc.arg(saved_reaction_keys)::text[]) = 0
+    OR EXISTS (
+      SELECT 1
+      FROM saved_message_reaction_tags tag
+      WHERE tag.user_id = m.owner_user_id
+        AND tag.message_box_id = m.box_id
+        AND (tag.reaction_type || ':' || tag.reaction_value)
+            = ANY(sqlc.arg(saved_reaction_keys)::text[])
+    )
   );
 
 -- name: GetMessageBoxesByIDs :many
@@ -1292,6 +1379,7 @@ WITH target AS (
   WHERE m.owner_user_id = sqlc.arg(owner_user_id)::bigint
     AND m.peer_type = sqlc.arg(peer_type)::text
     AND m.peer_id = sqlc.arg(peer_id)::bigint
+    AND (sqlc.arg(keep_box_id)::int <= 0 OR m.box_id <> sqlc.arg(keep_box_id)::int)
     AND (sqlc.arg(max_id)::int <= 0 OR m.box_id <= sqlc.arg(max_id)::int)
     AND (sqlc.arg(min_date)::int <= 0 OR m.message_date >= sqlc.arg(min_date)::int)
     AND (sqlc.arg(max_date)::int <= 0 OR m.message_date <= sqlc.arg(max_date)::int)
@@ -1331,6 +1419,7 @@ SELECT EXISTS (
   WHERE m.owner_user_id = sqlc.arg(owner_user_id)::bigint
     AND m.peer_type = sqlc.arg(peer_type)::text
     AND m.peer_id = sqlc.arg(peer_id)::bigint
+    AND (sqlc.arg(keep_box_id)::int <= 0 OR m.box_id <> sqlc.arg(keep_box_id)::int)
     AND (sqlc.arg(max_id)::int <= 0 OR m.box_id <= sqlc.arg(max_id)::int)
     AND (sqlc.arg(min_date)::int <= 0 OR m.message_date >= sqlc.arg(min_date)::int)
     AND (sqlc.arg(max_date)::int <= 0 OR m.message_date <= sqlc.arg(max_date)::int)

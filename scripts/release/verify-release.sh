@@ -23,7 +23,7 @@ for path in \
   deploy/docker-compose.yml deploy/systemd/gramsrv.service deploy/systemd/gramsrv-admin.service \
   deploy/systemd/gramsrv-deps.service deploy/nginx/gramsrv.conf \
   deploy/seed.lock deploy/scripts/bootstrap-ubuntu.sh deploy/scripts/install.sh deploy/scripts/install-seed.sh deploy/scripts/upgrade.sh deploy/scripts/rollback.sh deploy/scripts/health-check.sh \
-  deploy/migrations/0096_admin_export_xlsx.up.sql; do
+  deploy/migrations/0179_admin_export_xlsx.up.sql; do
   [[ -e "${root}/${path}" ]] || { echo "Missing release path: ${path}" >&2; exit 1; }
 done
 (cd "${root}" && sha256sum -c MANIFEST.sha256 >/dev/null)

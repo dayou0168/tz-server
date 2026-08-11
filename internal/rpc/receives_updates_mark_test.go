@@ -62,6 +62,9 @@ func TestDispatchMarksSessionReceivesUpdates(t *testing.T) {
 	if sessions.sessionID != 42 {
 		t.Fatalf("marked session_id = %d, want 42", sessions.sessionID)
 	}
+	if sessions.message != nil {
+		t.Fatalf("session readiness emitted unsolicited update %T; readiness must only open delivery", sessions.message)
+	}
 }
 
 // TestDispatchSkipsReceivesUpdatesForInvokeWithoutUpdates 验证 invokeWithoutUpdates
@@ -92,7 +95,7 @@ func TestInvokeWithoutUpdatesBaselineCommitsResultAndSecretEventsWithoutSubscrib
 	authKeyID := [8]byte{21}
 	deviceKey := businessAuthKeyInt64(authKeyID)
 	queue := memory.NewEncryptedQueueStore()
-	secret := appsecret.NewService(memory.NewSecretChatStore(), queue, &seqSecretChatIDAllocator{})
+	secret := appsecret.NewService(memory.NewSecretChatStore(), queue)
 	eventID, err := queue.AppendStateEvent(context.Background(), domain.EncryptedStateEvent{
 		TargetUserID: userID,
 		ChatID:       77,

@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 
 	"github.com/iamxvbaba/td/tlprofile"
 	"telesrv/internal/compat/tdesktop"
@@ -591,17 +592,33 @@ func (r *Router) onStoriesReport(ctx context.Context, req *tg.StoriesReportReque
 	if err != nil {
 		return nil, err
 	}
-	if r.deps.Stories != nil && userID != 0 {
-		ids := uniqueStoryIDs(req.ID)
-		list, err := r.deps.Stories.GetStoriesByID(ctx, userID, peer, ids, int(r.clock.Now().Unix()))
-		if err != nil {
-			return nil, storyErr(err)
-		}
-		if len(list.Stories) != len(ids) {
+	result, err := reportResultForOption(string(req.Option))
+	if err != nil {
+		return nil, err
+	}
+	if _, final := result.(*tg.ReportResultReported); !final {
+		// Option discovery is non-mutating, but still follows the peer/access
+		// validation above so malformed targets cannot bypass normal errors.
+		return result, nil
+	}
+	reason, ok := moderationReasonForReportOption(string(req.Option))
+	if !ok {
+		return nil, tgerr.New(400, "OPTION_INVALID")
+	}
+	if r.deps.Moderation == nil {
+		return nil, internalErr()
+	}
+	if _, _, err := r.deps.Moderation.ReportStories(ctx, domain.ModerationStoryReportRequest{
+		ReporterUserID: userID, Target: peer, StoryIDs: uniqueStoryIDs(req.ID),
+		Reason: reason, Option: string(req.Option), Comment: req.Message,
+		CreatedAt: r.clock.Now(),
+	}); err != nil {
+		if errors.Is(err, domain.ErrModerationEvidenceNotFound) {
 			return nil, storyIDInvalidErr()
 		}
+		return nil, moderationReportError(err)
 	}
-	return reportResultForOption(string(req.Option))
+	return result, nil
 }
 
 func validateStoriesReportRequest(req *tg.StoriesReportRequest) error {
@@ -1067,21 +1084,36 @@ func (r *Router) onStoriesGetPeerMaxIDs(ctx context.Context, id []tg.InputPeerCl
 		return nil, internalErr()
 	}
 	peers := make([]domain.Peer, 0, len(id))
-	for _, input := range id {
+	positions := make([]int, 0, len(id))
+	result := make([]tg.RecentStory, len(id))
+	for i, input := range id {
+		if _, community, err := r.maybeCommunityFromInputPeer(ctx, userID, input); err != nil {
+			return nil, err
+		} else if community {
+			// Communities are projected as channel peers in dialog lists, but do
+			// not own stories. Keep the batch positional by returning an empty
+			// recentStory at this index and resolve every ordinary peer normally.
+			continue
+		}
 		peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, input)
 		if err != nil {
 			return nil, err
 		}
 		peers = append(peers, peer)
+		positions = append(positions, i)
 	}
 	if r.deps.Stories == nil || userID == 0 {
-		return make([]tg.RecentStory, len(id)), nil
+		return result, nil
 	}
 	recent, err := r.deps.Stories.GetPeerMaxIDs(ctx, userID, peers, int(r.clock.Now().Unix()))
 	if err != nil {
 		return nil, storyErr(err)
 	}
-	return tgRecentStories(alignStoryRecentByPeer(peers, recent)), nil
+	aligned := tgRecentStories(alignStoryRecentByPeer(peers, recent))
+	for i, position := range positions {
+		result[position] = aligned[i]
+	}
+	return result, nil
 }
 
 func alignStoryRecentByPeer(peers []domain.Peer, recent []domain.RecentStory) []domain.RecentStory {

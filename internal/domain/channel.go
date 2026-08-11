@@ -188,20 +188,23 @@ const (
 
 // ChannelAdminRights is a domain-only representation of Telegram admin rights.
 type ChannelAdminRights struct {
-	ChangeInfo     bool
-	PostMessages   bool
-	EditMessages   bool
-	DeleteMessages bool
-	PostStories    bool
-	EditStories    bool
-	DeleteStories  bool
-	BanUsers       bool
-	InviteUsers    bool
-	PinMessages    bool
-	AddAdmins      bool
-	ManageCall     bool
-	Anonymous      bool
-	ManageRanks    bool
+	ChangeInfo        bool
+	PostMessages      bool
+	EditMessages      bool
+	DeleteMessages    bool
+	PostStories       bool
+	EditStories       bool
+	DeleteStories     bool
+	BanUsers          bool
+	InviteUsers       bool
+	PinMessages       bool
+	AddAdmins         bool
+	ManageCall        bool
+	ManageChat        bool
+	ManageTopics      bool
+	Anonymous         bool
+	ManageRanks       bool
+	ManageLinkedPeers bool
 	// ManageDirectMessages 对应 TL ChatAdminRights.manage_direct_messages(flags.17)。母广播频道的
 	// 管理员据此被客户端授予 monoforum(频道私信)容器的 MonoforumAdmin 身份;creator 走 amCreator 旁路。
 	ManageDirectMessages bool
@@ -210,19 +213,22 @@ type ChannelAdminRights struct {
 // CreatorChannelAdminRights returns the full rights set clients expect on creator projections.
 func CreatorChannelAdminRights() ChannelAdminRights {
 	return ChannelAdminRights{
-		ChangeInfo:     true,
-		PostMessages:   true,
-		EditMessages:   true,
-		DeleteMessages: true,
-		PostStories:    true,
-		EditStories:    true,
-		DeleteStories:  true,
-		BanUsers:       true,
-		InviteUsers:    true,
-		PinMessages:    true,
-		AddAdmins:      true,
-		ManageCall:     true,
-		ManageRanks:    true,
+		ChangeInfo:        true,
+		PostMessages:      true,
+		EditMessages:      true,
+		DeleteMessages:    true,
+		PostStories:       true,
+		EditStories:       true,
+		DeleteStories:     true,
+		BanUsers:          true,
+		InviteUsers:       true,
+		PinMessages:       true,
+		AddAdmins:         true,
+		ManageCall:        true,
+		ManageChat:        true,
+		ManageTopics:      true,
+		ManageRanks:       true,
+		ManageLinkedPeers: true,
 	}
 }
 
@@ -274,7 +280,10 @@ type ChannelBannedRights struct {
 	SendPlain       bool
 	EditRank        bool
 	SendReactions   bool
-	UntilDate       int
+	// ManageLinkedPeers is the Layer 228 default restriction used by Communities:
+	// true means only admins may add peers; false lets members submit requests.
+	ManageLinkedPeers bool
+	UntilDate         int
 }
 
 // ChannelReactionPolicyType describes which reactions are allowed in a channel.
@@ -406,6 +415,9 @@ type Channel struct {
 	About                    string
 	Username                 string
 	Verified                 bool
+	Scam                     bool
+	Fake                     bool
+	Gigagroup                bool
 	Broadcast                bool
 	Megagroup                bool
 	Forum                    bool
@@ -425,6 +437,10 @@ type Channel struct {
 	// megagroup && (public || has_geo || has_link) 判定是否拉取候选列表。
 	HasLink      bool
 	LinkedChatID int64
+	// LinkedCommunityID is the unique Community containing this group/channel.
+	// A channel can belong to at most one Community and Communities themselves
+	// are stored in a separate aggregate, never in channels.
+	LinkedCommunityID int64
 	// Monoforum 标记本频道是「频道私信(Direct Messages)」的 monoforum 虚拟频道。
 	// LinkedMonoforumID:母频道指向其 monoforum;monoforum 反向指向母频道(双向)。
 	Monoforum           bool
@@ -469,47 +485,90 @@ func (c Channel) MembersListAdminOnly() bool {
 
 // ChannelMember is one user's channel membership and read state.
 type ChannelMember struct {
-	ChannelID            int64
-	UserID               int64
-	InviterUserID        int64
-	Role                 ChannelMemberRole
-	Status               ChannelMemberStatus
-	JoinedAt             int
-	LeftAt               int
-	AdminRights          ChannelAdminRights
-	BannedRights         ChannelBannedRights
-	Rank                 string
-	AvailableMinID       int
-	AvailableMinPts      int
-	ReadInboxMaxID       int
-	ReadInboxDate        int
-	ReadOutboxMaxID      int
-	UnreadMark           bool
-	SlowmodeLastSendDate int
+	ChannelID       int64
+	UserID          int64
+	InviterUserID   int64
+	Role            ChannelMemberRole
+	Status          ChannelMemberStatus
+	JoinedAt        int
+	LeftAt          int
+	AdminRights     ChannelAdminRights
+	BannedRights    ChannelBannedRights
+	Rank            string
+	AvailableMinID  int
+	AvailableMinPts int
+	// HistoryClearAnchorID/Date identify an owner-local channels.deleteHistory
+	// boundary. They are deliberately separate from AvailableMinID: joining a
+	// hidden-prehistory channel also advances AvailableMinID but must not
+	// manufacture a "History cleared" service message.
+	HistoryClearAnchorID   int
+	HistoryClearAnchorDate int
+	ReadInboxMaxID         int
+	ReadInboxDate          int
+	ReadOutboxMaxID        int
+	UnreadMark             bool
+	SlowmodeLastSendDate   int
 	// Guest is a computed, non-persisted view used for subscribers accessing a
 	// private linked discussion group without joining it. Guest must never be
 	// written to channel_members and is still projected to clients as left.
 	Guest bool
 }
 
+// CanInviteUsers reports whether this active member may directly add users.
+// Keep this predicate aligned with both memory/postgres write boundaries so an
+// RPC cannot expose another user's privacy decision before authorizing the
+// actor.
+func (m ChannelMember) CanInviteUsers(channel Channel) bool {
+	if m.Status != ChannelMemberActive {
+		return false
+	}
+	if m.Role == ChannelRoleCreator ||
+		(m.Role == ChannelRoleAdmin && (m.AdminRights.InviteUsers || m.AdminRights.ChangeInfo)) {
+		return true
+	}
+	return channel.Megagroup && !channel.DefaultBannedRights.InviteUsers && !m.BannedRights.InviteUsers
+}
+
+// CanManageDirectMessages reports whether this active parent-channel member may
+// see and address every subscriber topic in the linked direct-messages
+// monoforum.  Telegram deliberately does not grant this capability to an
+// ordinary channel administrator: the explicit manage_direct_messages right is
+// required (creators have the capability implicitly).
+func (m ChannelMember) CanManageDirectMessages() bool {
+	return m.Status == ChannelMemberActive &&
+		(m.Role == ChannelRoleCreator ||
+			(m.Role == ChannelRoleAdmin && m.AdminRights.ManageDirectMessages))
+}
+
+// CanPostChannelMessages reports whether this active member may publish a post
+// to a broadcast channel.  Suggested-post managers need this in addition to
+// CanManageDirectMessages when approving a subscriber-authored suggestion.
+func (m ChannelMember) CanPostChannelMessages() bool {
+	return m.Status == ChannelMemberActive &&
+		(m.Role == ChannelRoleCreator ||
+			(m.Role == ChannelRoleAdmin && m.AdminRights.PostMessages))
+}
+
 // ChannelDialog is the current user's owner-view dialog state for a channel.
 type ChannelDialog struct {
-	UserID              int64
-	ChannelID           int64
-	FolderID            int
-	TopMessageID        int
-	TopMessageDate      int
-	ReadInboxMaxID      int
-	ReadOutboxMaxID     int
-	UnreadCount         int
-	UnreadMentions      int
-	UnreadReactions     int
-	Pinned              bool
-	PinnedOrder         int
-	UnreadMark          bool
-	ViewForumAsMessages bool
-	HasScheduled        bool
-	DefaultSendAs       *Peer
+	UserID                 int64
+	ChannelID              int64
+	FolderID               int
+	TopMessageID           int
+	TopMessageDate         int
+	HistoryClearAnchorID   int
+	HistoryClearAnchorDate int
+	ReadInboxMaxID         int
+	ReadOutboxMaxID        int
+	UnreadCount            int
+	UnreadMentions         int
+	UnreadReactions        int
+	Pinned                 bool
+	PinnedOrder            int
+	UnreadMark             bool
+	ViewForumAsMessages    bool
+	HasScheduled           bool
+	DefaultSendAs          *Peer
 }
 
 // ChannelMessageActionType identifies service messages generated by channel operations.
@@ -522,7 +581,11 @@ const (
 	ChannelActionChatDelete      ChannelMessageActionType = "chat_delete_user"
 	ChannelActionChatEditPhoto   ChannelMessageActionType = "chat_edit_photo"
 	ChannelActionChatDeletePhoto ChannelMessageActionType = "chat_delete_photo"
-	ChannelActionChatJoined      ChannelMessageActionType = "chat_joined"
+	// ChannelActionHistoryClear is an owner-local projection at the member's
+	// channels.deleteHistory boundary. It is never persisted into the shared
+	// channel_messages row and never produces channel PTS.
+	ChannelActionHistoryClear ChannelMessageActionType = "history_clear"
+	ChannelActionChatJoined   ChannelMessageActionType = "chat_joined"
 	// ChannelActionChatJoinedByLink 是经邀请链接加入的服务消息，
 	// 渲染为 "X joined the group via invite link"。
 	ChannelActionChatJoinedByLink ChannelMessageActionType = "chat_joined_by_link"
@@ -550,13 +613,23 @@ const (
 	ChannelActionPaidMessagesPrice ChannelMessageActionType = "paid_messages_price"
 	// ChannelActionStarGift 映射 messageActionStarGift：频道礼物的 admin-log 快照。
 	ChannelActionStarGift ChannelMessageActionType = "star_gift"
+	// ChannelActionStarGiftUnique 映射 messageActionStarGiftUnique：collectible
+	// 升级、转赠等所有权变更只进入 Recent Actions，不伪造频道历史/pts。
+	ChannelActionStarGiftUnique ChannelMessageActionType = "star_gift_unique"
 	// ChannelActionSetChatWallpaper 映射 messageActionSetChatWallPaper：频道外观页设置 wallpaper。
 	ChannelActionSetChatWallpaper ChannelMessageActionType = "set_chat_wallpaper"
+	// ChannelActionChangeCommunity maps messageActionChangeCommunity. A non-zero
+	// CommunityID means linked; zero means unlinked.
+	ChannelActionChangeCommunity       ChannelMessageActionType = "change_community"
+	ChannelActionSuggestedPostApproval ChannelMessageActionType = "suggested_post_approval"
+	ChannelActionSuggestedPostSuccess  ChannelMessageActionType = "suggested_post_success"
+	ChannelActionSuggestedPostRefund   ChannelMessageActionType = "suggested_post_refund"
 )
 
 // ChannelMessageAction describes a service action without depending on tg.*.
 type ChannelMessageAction struct {
 	Type           ChannelMessageActionType
+	CommunityID    int64
 	Title          string
 	IconColor      int
 	IconEmojiID    int64
@@ -583,11 +656,21 @@ type ChannelMessageAction struct {
 	Incompleted []int
 	TodoItems   []MessageTodoItem
 	// StarGift 仅 star_gift 服务消息使用。
-	StarGift *MessageStarGiftAction
+	StarGift       *MessageStarGiftAction
+	StarGiftUnique *MessageStarGiftUniqueAction
 	// Wallpaper 仅 set_chat_wallpaper 服务消息使用。
 	Wallpaper *Wallpaper
 	// Photo 仅 chat_edit_photo 服务消息使用。
 	Photo *Photo
+	// Suggested-post lifecycle actions share the immutable price snapshot.  The
+	// approval action additionally uses the reject/balance/schedule fields;
+	// refund uses PayerInitiated.
+	SuggestedPostRejected       bool
+	SuggestedPostBalanceTooLow  bool
+	SuggestedPostRejectComment  string
+	SuggestedPostScheduleDate   int
+	SuggestedPostPrice          *SuggestedPostPrice
+	SuggestedPostPayerInitiated bool
 }
 
 // ChannelMessage is a single stored message in a channel/supergroup.
@@ -599,17 +682,21 @@ type ChannelMessage struct {
 	From         Peer
 	SendAs       *Peer
 	// SavedPeer 是 monoforum 私信子会话分组键(按订阅者分组);普通频道消息为零值。
-	SavedPeer  Peer
-	Date       int
-	EditDate   int
-	Post       bool
-	Silent     bool
-	NoForwards bool
-	Body       string
-	Entities   []MessageEntity
-	ReplyTo    *MessageReply
-	Forward    *MessageForward
-	ViaBotID   int64
+	SavedPeer Peer
+	// SuggestedPost 是频道私信建议投稿的不可变发送快照；普通频道消息为 nil。
+	SuggestedPost *SuggestedPost
+	// PaidMessageStars 是本条频道私信实际扣除的 Stars；管理员免费回复及普通频道消息为 0。
+	PaidMessageStars int64
+	Date             int
+	EditDate         int
+	Post             bool
+	Silent           bool
+	NoForwards       bool
+	Body             string
+	Entities         []MessageEntity
+	ReplyTo          *MessageReply
+	Forward          *MessageForward
+	ViaBotID         int64
 	// GroupedID 相册分组 id（sendMultiMedia 同组共享非零值，非相册恒 0）。
 	GroupedID   int64
 	ReplyMarkup *MessageReplyMarkup
@@ -618,7 +705,7 @@ type ChannelMessage struct {
 	Reactions   *ChannelMessageReactions
 	Action      *ChannelMessageAction
 	Media       *MessageMedia
-	// RichMessage 是 Layer 227 富文本消息（richMessage）快照，可选；普通消息恒 nil。
+	// RichMessage 是 Layer 228 富文本消息（richMessage）快照，可选；普通消息恒 nil。
 	RichMessage *MessageRichMessage
 	// FromBoostsApplied 是发送时的 sender boost 数快照（message.from_boosts_applied）。
 	FromBoostsApplied int
@@ -633,6 +720,39 @@ type ChannelMessage struct {
 	PostAuthor string
 	Pts        int
 	Deleted    bool
+}
+
+// ProjectChannelHistoryClearMessage returns the owner-local service-message
+// projection for one channel history boundary. Identity fields from the shared
+// source are retained when available, while all user payload, media, reply,
+// reaction, pin, TTL and edit state is removed. A zero source is valid for a
+// retained anchor whose shared row has already been physically pruned.
+func ProjectChannelHistoryClearMessage(source ChannelMessage, channelID int64, messageID, messageDate int) ChannelMessage {
+	if source.ChannelID == 0 {
+		source.ChannelID = channelID
+	}
+	if source.ID == 0 {
+		source.ID = messageID
+	}
+	if source.Date == 0 {
+		source.Date = messageDate
+	}
+	return ChannelMessage{
+		ChannelID:    source.ChannelID,
+		ID:           source.ID,
+		SenderUserID: source.SenderUserID,
+		From:         source.From,
+		Date:         source.Date,
+		Post:         source.Post,
+		Silent:       source.Silent,
+		Action:       &ChannelMessageAction{Type: ChannelActionHistoryClear},
+	}
+}
+
+// IsChannelHistoryClearMessage reports whether msg is an owner-local history
+// clear projection rather than a shared channel service message.
+func IsChannelHistoryClearMessage(msg ChannelMessage) bool {
+	return msg.Action != nil && msg.Action.Type == ChannelActionHistoryClear
 }
 
 // MessageReactionType identifies one stored reaction constructor without depending on TL types.
@@ -727,8 +847,11 @@ type ChannelMessagePeerReaction struct {
 // ChannelMessageReactions is the read model carried by channel messages and reaction updates.
 type ChannelMessageReactions struct {
 	CanSeeList bool
-	Results    []ChannelMessageReactionCount
-	Recent     []ChannelMessagePeerReaction
+	// AsTags marks reactions on Saved Messages as private message tags.
+	// It is never set for ordinary private/channel reactions.
+	AsTags  bool
+	Results []ChannelMessageReactionCount
+	Recent  []ChannelMessagePeerReaction
 	// Paid 是付费 reaction（Stars）聚合（nil = 无）；读路径从 channel_message_paid_reactions
 	// 填充、tg 转换注入 ReactionPaid 计数 + top reactors。与普通 reaction 分表存储。
 	Paid *ChannelMessagePaidReactions
@@ -809,6 +932,22 @@ type ChannelMessageReactionsList struct {
 	NextOffset string
 }
 
+// ChannelMessageReactionLookupRequest is the bounded exact lookup used by
+// moderation evidence capture. It avoids paging an arbitrarily large reactor
+// list merely to prove that one named participant reacted.
+type ChannelMessageReactionLookupRequest struct {
+	ViewerUserID  int64
+	ChannelID     int64
+	MessageID     int
+	ReactorUserID int64
+}
+
+type ChannelMessageReactionLookup struct {
+	Channel   Channel
+	Message   ChannelMessage
+	Reactions []ChannelMessagePeerReaction
+}
+
 // RecentMessageReaction is one account-level recently used message reaction.
 type RecentMessageReaction struct {
 	UserID   int64
@@ -830,6 +969,14 @@ type SavedReactionTag struct {
 	Reaction MessageReaction
 	Title    string
 	Count    int
+}
+
+// SavedReactionTagsRequest lists account-level Saved Messages tags. SavedPeer
+// is zero for the global list and non-zero for one Saved Messages sub-dialog.
+type SavedReactionTagsRequest struct {
+	UserID    int64
+	SavedPeer Peer
+	Limit     int
 }
 
 // ChannelDiscussionRef links a broadcast post to its discussion megagroup root message.
@@ -1197,10 +1344,14 @@ type ChannelDifference struct {
 	Timeout      int
 }
 
-// DirtyChannel identifies an active channel with channel-scoped updates after an account difference date.
+// DirtyChannel identifies an active channel with shared channel updates and/or
+// an owner-local no-PTS history-clear boundary after an account difference date.
 type DirtyChannel struct {
-	ChannelID int64
-	Pts       int
+	ChannelID           int64
+	Pts                 int
+	ChannelUpdatesDirty bool
+	AvailableMinID      int
+	HistoryClearDate    int
 }
 
 // ChannelUpdateRetentionCheckpoint is the durable recovery boundary for one channel.
@@ -1386,6 +1537,25 @@ type UpdateChannelUsernameRequest struct {
 	Username  string
 }
 
+// ChannelAdminSettings is an admin-direct patch of channel moderation settings.
+// nil fields are left unchanged; set fields are applied verbatim (no membership
+// or permission checks — this is the operator/admin path).
+type ChannelAdminSettings struct {
+	Gigagroup          *bool
+	AntiSpam           *bool
+	ParticipantsHidden *bool
+	NoForwards         *bool
+	JoinToSend         *bool
+	JoinRequest        *bool
+	SlowmodeSeconds    *int
+}
+
+// Empty reports whether the patch changes nothing.
+func (p ChannelAdminSettings) Empty() bool {
+	return p.Gigagroup == nil && p.AntiSpam == nil && p.ParticipantsHidden == nil &&
+		p.NoForwards == nil && p.JoinToSend == nil && p.JoinRequest == nil && p.SlowmodeSeconds == nil
+}
+
 // SetChannelPhotoResult describes a channel avatar mutation and its durable
 // service message.
 type SetChannelPhotoResult struct {
@@ -1455,7 +1625,86 @@ type SendMonoforumMessageRequest struct {
 	IdempotencyPreflighted bool
 	Message                string
 	Entities               []MessageEntity
-	Date                   int
+	Media                  *MessageMedia
+	ReplyTo                *MessageReply
+	Forward                *MessageForward
+	Silent                 bool
+	NoForwards             bool
+	SuggestedPost          *SuggestedPost
+	// AllowPaidStars 是客户端授权的最高可扣金额；实际扣款取频道当前价格，绝不按授权上限扣款。
+	AllowPaidStars int64
+	ClearDraft     bool
+	Date           int
+}
+
+// ToggleSuggestedPostApprovalRequest is the domain command behind
+// messages.toggleSuggestedPostApproval.  MessageID addresses the immutable
+// suggestion in one monoforum subscriber sub-dialog.
+type ToggleSuggestedPostApprovalRequest struct {
+	UserID        int64
+	MonoforumID   int64
+	MessageID     int
+	Reject        bool
+	RejectComment string
+	ScheduleDate  int
+	Date          int
+}
+
+// SuggestedPostLifecycleState is persisted so approval, scheduled publication,
+// settlement and refund remain idempotent across restarts.
+type SuggestedPostLifecycleState string
+
+const (
+	SuggestedPostStateBalanceLow SuggestedPostLifecycleState = "balance_low"
+	SuggestedPostStateRejected   SuggestedPostLifecycleState = "rejected"
+	SuggestedPostStateScheduled  SuggestedPostLifecycleState = "scheduled"
+	SuggestedPostStatePublished  SuggestedPostLifecycleState = "published"
+	SuggestedPostStateCompleted  SuggestedPostLifecycleState = "completed"
+	SuggestedPostStateRefunded   SuggestedPostLifecycleState = "refunded"
+)
+
+const MaxSuggestedPostScheduleDelay = 31 * 24 * 60 * 60
+
+// EffectiveSuggestedPostPublishDate validates an approval schedule against the
+// server's bounded future window and converts a missing or already-due absolute
+// date into an immediate publication at now. Client date pickers can legally
+// submit after their selected time has crossed a relative minimum; that delay
+// must not turn a valid approval into an error or persist a past accepted date.
+func EffectiveSuggestedPostPublishDate(scheduleDate, now int) (int, error) {
+	if now <= 0 || scheduleDate > now+MaxSuggestedPostScheduleDelay {
+		return 0, ErrSuggestedPostInvalid
+	}
+	if scheduleDate <= now {
+		return now, nil
+	}
+	return scheduleDate, nil
+}
+
+// ToggleSuggestedPostApprovalResult contains every durable update produced by
+// one command or lifecycle transition.  OriginalEvent is an edit in the
+// monoforum; ServiceEvent is the approval/success/refund service message; an
+// optional Published result is the broadcast post.
+type ToggleSuggestedPostApprovalResult struct {
+	Monoforum         Channel
+	Parent            Channel
+	SavedPeer         Peer
+	State             SuggestedPostLifecycleState
+	OriginalMessage   ChannelMessage
+	OriginalEvent     ChannelUpdateEvent
+	ServiceMessage    ChannelMessage
+	ServiceEvent      ChannelUpdateEvent
+	Published         *SendChannelMessageResult
+	Recipients        []int64
+	PayerStarsBalance *StarsBalance
+	PayerTONBalance   *int64
+	Duplicate         bool
+}
+
+// SuggestedPostLifecycleRequest bounds one worker pass; stores must use an
+// indexed seek and row locks rather than scanning every approval.
+type SuggestedPostLifecycleRequest struct {
+	Now   int
+	Limit int
 }
 
 // ChannelSendReplayRequest addresses either a regular channel send (SavedPeer is zero) or one
@@ -1575,6 +1824,8 @@ type SendChannelMessageResult struct {
 	Event      ChannelUpdateEvent
 	Recipients []int64
 	Duplicate  bool
+	// SenderStarsBalance 仅在实际发生 paid-message 借记时返回；RPC 只向发件人投影余额更新。
+	SenderStarsBalance *StarsBalance
 	// ReplayDeleteEvent is the existing durable channel delete event paired
 	// with a deleted exact-random_id replay. It must be returned only to the
 	// caller echo and must never be fanned out as a fresh event.
@@ -1779,6 +2030,9 @@ type DeleteChannelHistoryResult struct {
 	Recipients     []int64
 	Offset         int
 	AvailableMinID int
+	// AvailableMinChanged is true only when this owner-local request advanced
+	// the member boundary and installed a new history-clear anchor.
+	AvailableMinChanged bool
 }
 
 // UpdateChannelPinnedMessageRequest pins or unpins one channel/supergroup message.
@@ -1991,15 +2245,26 @@ type ChannelHistoryFilter struct {
 	SenderUserID int64
 	PinnedOnly   bool
 	MusicOnly    bool
-	OffsetID     int
-	OffsetDate   int
-	AddOffset    int
-	Limit        int
-	MinDate      int
-	MaxDate      int
-	MaxID        int
-	MinID        int
-	Hash         int64
+	// IncludeHistoryClearAnchor is set only by messages.getHistory. Search,
+	// media and topic projections must not count the owner-local service marker
+	// as shared channel content.
+	IncludeHistoryClearAnchor bool
+	// NeedTotalCount requests the exact number of messages matching the static
+	// filters before offset/add_offset pagination. Ordinary history pages leave
+	// this false and keep the bounded len(page)+has-more hint.
+	NeedTotalCount bool
+	// CountOnly skips message hydration and returns only the exact Count plus
+	// the viewer-scoped channel metadata needed for access validation.
+	CountOnly  bool
+	OffsetID   int
+	OffsetDate int
+	AddOffset  int
+	Limit      int
+	MinDate    int
+	MaxDate    int
+	MaxID      int
+	MinID      int
+	Hash       int64
 }
 
 // ChannelSearchPostsRequest describes a bounded global public post search.
@@ -2015,18 +2280,24 @@ type ChannelSearchPostsRequest struct {
 // ChannelGlobalSearchRequest describes a bounded messages.searchGlobal page
 // over channel/supergroup messages visible to the current account.
 type ChannelGlobalSearchRequest struct {
-	Query           string
-	BroadcastsOnly  bool
-	GroupsOnly      bool
-	MusicOnly       bool
-	HasFolderID     bool
-	FolderID        int
-	OffsetRate      int
-	OffsetChannelID int64
-	OffsetID        int
-	MinDate         int
-	MaxDate         int
-	Limit           int
+	Query              string
+	ChannelIDs         []int64
+	RestrictChannelIDs bool
+	// AllowPublicPreview includes linked public channels that the account can
+	// preview without joining. It is enabled only by Layer 228 Community-scoped
+	// search; ordinary global search remains joined-dialog-only.
+	AllowPublicPreview bool
+	BroadcastsOnly     bool
+	GroupsOnly         bool
+	MusicOnly          bool
+	HasFolderID        bool
+	FolderID           int
+	OffsetRate         int
+	OffsetChannelID    int64
+	OffsetID           int
+	MinDate            int
+	MaxDate            int
+	Limit              int
 }
 
 // ChannelRepliesFilter describes messages.getReplies query conditions.
@@ -2135,7 +2406,11 @@ type ReadChannelHistoryResult struct {
 	MaxID            int
 	StillUnreadCount int
 	Changed          bool
-	Pts              int
+	// ReadOnly marks a synthetic viewer (public preview, linked guest or
+	// monoforum shell). The read is acknowledged without creating member,
+	// dialog, watermark, receipt or update state.
+	ReadOnly bool
+	Pts      int
 	// Forum 标记该频道是否为话题群。RPC 层据此在频道级 readHistory 后顺带推进
 	// General(topic 1) 的话题级已读水位（General 消息即频道根历史，被频道级已读覆盖）。
 	Forum         bool

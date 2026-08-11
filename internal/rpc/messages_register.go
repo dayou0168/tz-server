@@ -11,6 +11,18 @@ import (
 
 // registerMessages 注册 messages.* RPC handler。
 func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
+	registerRPC[*tg.MessagesRequestURLAuthRequest](d, tlprofile.SemanticMethodMessagesRequestURLAuth, func(ctx context.Context, req *tg.MessagesRequestURLAuthRequest) (any, error) {
+		return r.onMessagesRequestURLAuth(ctx, req)
+	})
+	registerRPC[*tg.MessagesAcceptURLAuthRequest](d, tlprofile.SemanticMethodMessagesAcceptURLAuth, func(ctx context.Context, req *tg.MessagesAcceptURLAuthRequest) (any, error) {
+		return r.onMessagesAcceptURLAuth(ctx, req)
+	})
+	registerRPC[*tg.MessagesDeclineURLAuthRequest](d, tlprofile.SemanticMethodMessagesDeclineURLAuth, func(ctx context.Context, req *tg.MessagesDeclineURLAuthRequest) (any, error) {
+		return r.onMessagesDeclineURLAuth(ctx, req.URL)
+	})
+	registerRPC[*tg.MessagesCheckURLAuthMatchCodeRequest](d, tlprofile.SemanticMethodMessagesCheckURLAuthMatchCode, func(ctx context.Context, req *tg.MessagesCheckURLAuthMatchCodeRequest) (any, error) {
+		return r.onMessagesCheckURLAuthMatchCode(ctx, req.URL, req.MatchCode)
+	})
 	registerRPC[*tg.MessagesReceivedMessagesRequest](d, tlprofile.SemanticMethodMessagesReceivedMessages, func(ctx context.Context, layerRequest *tg.MessagesReceivedMessagesRequest) (any, error) {
 		return r.onMessagesReceivedMessages(ctx, layerRequest.
 			MaxID)
@@ -78,6 +90,9 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 	})
 	registerRPC[*tg.MessagesSendMessageRequest](d, tlprofile.SemanticMethodMessagesSendMessage, func(ctx context.Context, layerRequest *tg.MessagesSendMessageRequest) (any, error) {
 		return r.onMessagesSendMessage(ctx, layerRequest)
+	})
+	registerRPC[*tg.MessagesToggleSuggestedPostApprovalRequest](d, tlprofile.SemanticMethodMessagesToggleSuggestedPostApproval, func(ctx context.Context, layerRequest *tg.MessagesToggleSuggestedPostApprovalRequest) (any, error) {
+		return r.onMessagesToggleSuggestedPostApproval(ctx, layerRequest)
 	})
 	registerRPC[*tg.MessagesForwardMessagesRequest](d, tlprofile.SemanticMethodMessagesForwardMessages, func(ctx context.Context, layerRequest *tg.MessagesForwardMessagesRequest) (any, error) {
 		return r.onMessagesForwardMessages(ctx, layerRequest)
@@ -402,7 +417,7 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 		if err != nil {
 			return nil, err
 		}
-		if filter.Hash != 0 {
+		if filter.Hash != 0 && r.deps.Communities == nil {
 			hashCheck, err := r.deps.Dialogs.GetDialogsHash(ctx, userID, filter)
 			if err != nil {
 				return nil, internalErr()
@@ -415,6 +430,10 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 		if err != nil {
 			return nil, internalErr()
 		}
+		list, err = r.withCommunityDialogList(ctx, userID, filter, list)
+		if err != nil {
+			return nil, communityErr(err)
+		}
 		if ClientTypeFrom(ctx) == ClientTypeTDesktop && tdesktop.ShouldMergePinnedIntoInitialDialogs(filter) {
 			pinned, err := r.pinnedDialogsList(ctx, userID, domain.DialogMainFolderID)
 			if err != nil {
@@ -422,9 +441,11 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 			}
 			list = tdesktop.MergeInitialDialogsWithPinned(list, pinned)
 		}
-		if filter.Hash != 0 && list.Hash == filter.Hash {
-			return &tg.MessagesDialogsNotModified{Count: list.Count}, nil
-		}
+		// An unknown cache entry is also the invalidation signal for metadata that
+		// does not alter dialog ordering (for example verified/scam/fake flags).
+		// In that case the peer objects must be sent once even when the freshly
+		// computed list hash still equals the client's hash. The response warms the
+		// cache, so later identical requests retain the fast NotModified path above.
 		return r.tgMessagesDialogs(ctx, userID, r.withDialogListPresence(ctx, userID, list)), nil
 	})
 	registerRPC[*tg.MessagesGetPinnedDialogsRequest](d, tlprofile.SemanticMethodMessagesGetPinnedDialogs, func(ctx context.Context, layerRequest *tg.MessagesGetPinnedDialogsRequest) (any, error) {
@@ -481,13 +502,30 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 		if err := r.checkCatchupRateLimit(ctx, userID, peerDialogsRateLimitKeyPrefix); err != nil {
 			return nil, err
 		}
+		regularPeers := make([]domain.Peer, 0, len(domainPeers))
+		communityIDs := make([]int64, 0)
+		for _, peer := range domainPeers {
+			if peer.Type == domain.PeerTypeCommunity {
+				communityIDs = append(communityIDs, peer.ID)
+			} else {
+				regularPeers = append(regularPeers, peer)
+			}
+		}
 		var list domain.DialogList
-		if len(domainPeers) > 0 && r.deps.Dialogs != nil {
+		if len(regularPeers) > 0 && r.deps.Dialogs != nil {
 			var err error
-			list, err = r.deps.Dialogs.GetPeerDialogs(ctx, userID, domainPeers)
+			list, err = r.deps.Dialogs.GetPeerDialogs(ctx, userID, regularPeers)
 			if err != nil {
 				return nil, internalErr()
 			}
+		}
+		if len(communityIDs) > 0 && r.deps.Communities != nil {
+			views, err := r.deps.Communities.GetMany(ctx, userID, communityIDs)
+			if err != nil {
+				return nil, communityErr(err)
+			}
+			list.Communities = append(list.Communities, views...)
+			list.Count += len(views)
 		}
 		st := domain.UpdateState{Date: int(r.clock.Now().Unix())}
 		if r.deps.Updates != nil {
@@ -568,14 +606,15 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 				return &tg.MessagesMessages{}, nil
 			}
 			history, err := r.deps.Channels.GetHistory(ctx, userID, domain.ChannelHistoryFilter{
-				ChannelID:  filter.Peer.ID,
-				OffsetID:   filter.OffsetID,
-				OffsetDate: filter.OffsetDate,
-				AddOffset:  filter.AddOffset,
-				Limit:      filter.Limit,
-				MaxID:      filter.MaxID,
-				MinID:      filter.MinID,
-				Hash:       filter.Hash,
+				ChannelID:                 filter.Peer.ID,
+				OffsetID:                  filter.OffsetID,
+				OffsetDate:                filter.OffsetDate,
+				AddOffset:                 filter.AddOffset,
+				Limit:                     filter.Limit,
+				MaxID:                     filter.MaxID,
+				MinID:                     filter.MinID,
+				Hash:                      filter.Hash,
+				IncludeHistoryClearAnchor: true,
 			})
 			if err != nil {
 				return nil, channelInvalidErr(err)
@@ -666,12 +705,21 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 		if err != nil {
 			return nil, internalErr()
 		}
-		filter := r.messageFilterFromSearchRequest(userID, req)
+		filter, err := r.messageFilterFromSearchRequest(ctx, userID, req)
+		if err != nil {
+			return nil, err
+		}
 		if filter.HasPeer && filter.Peer.Type == domain.PeerTypeChannel {
 			if r.deps.Channels == nil {
 				return messagesNotModifiedOrEmpty(req.Hash), nil
 			}
 			if isLegacyInputPeerChat(req.Peer) {
+				return &tg.MessagesMessages{}, nil
+			}
+			// P2P calls are stored exclusively in private message boxes. Returning
+			// an empty result is important here: falling through to channel history
+			// would make ordinary channel posts appear in the Calls tab.
+			if filter.PhoneCallsOnly {
 				return &tg.MessagesMessages{}, nil
 			}
 			if messagesSearchFilterChatPhotos(req.Filter) {
@@ -686,7 +734,7 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 					Chats:    []tg.ChatClass{tgChannelChatForView(userID, view)},
 					Users:    []tg.UserClass{},
 				}
-				r.applyStoryMaxIDsToMessages(ctx, userID, out)
+				r.applyPeerReadModelsToMessages(ctx, userID, out)
 				return out, nil
 			}
 			if searchFilterNeedsMediaStore(req.Filter) {
@@ -706,21 +754,17 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 						Chats:    []tg.ChatClass{tgChannelChatForView(userID, view)},
 						Users:    []tg.UserClass{},
 					}
-					r.applyStoryMaxIDsToMessages(ctx, userID, out)
+					r.applyPeerReadModelsToMessages(ctx, userID, out)
 					return out, nil
 				}
 				if err := r.validateInputPeerChannelAccess(ctx, userID, req.Peer, filter.Peer.ID); err != nil {
 					return nil, err
 				}
-				categories := mediaCategoriesForFilter(req.Filter)
-				mediaReq := domain.MediaSearchRequest{
-					Categories: categories,
-					OffsetID:   req.OffsetID,
-					AddOffset:  domain.ClampMessageHistoryAddOffset(req.AddOffset),
-					Limit:      req.Limit,
-					MaxID:      req.MaxID,
-					MinID:      req.MinID,
+				mediaReq, err := r.mediaSearchRequestFromMessagesSearch(ctx, userID, req, filter)
+				if err != nil {
+					return nil, err
 				}
+				categories := mediaReq.Categories
 				if mediaSearchCanReusePeerWideCount(req) {
 					counts, err := r.mediaCountsForPeer(ctx, userID, filter.Peer)
 					if err != nil {
@@ -797,15 +841,11 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 					Count: counts.CountAny(mediaCategoriesForFilter(req.Filter)),
 				}), nil
 			}
-			categories := mediaCategoriesForFilter(req.Filter)
-			mediaReq := domain.MediaSearchRequest{
-				Categories: categories,
-				OffsetID:   req.OffsetID,
-				AddOffset:  domain.ClampMessageHistoryAddOffset(req.AddOffset),
-				Limit:      req.Limit,
-				MaxID:      req.MaxID,
-				MinID:      req.MinID,
+			mediaReq, err := r.mediaSearchRequestFromMessagesSearch(ctx, userID, req, filter)
+			if err != nil {
+				return nil, err
 			}
+			categories := mediaReq.Categories
 			if mediaSearchCanReusePeerWideCount(req) {
 				counts, err := r.mediaCountsForPeer(ctx, userID, peer)
 				if err != nil {

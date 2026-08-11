@@ -12,6 +12,11 @@ import "github.com/iamxvbaba/td/tg"
 func rpcAllowedWithoutAuthorization(id uint32) bool {
 	switch id {
 	case tg.AuthBindTempAuthKeyRequestTypeID,
+		// TWeb handles a 401 from a remotely revoked session by sending
+		// auth.logOut before it clears IndexedDB/local authorization state.
+		// This cleanup RPC is idempotent when no authorization remains; rejecting
+		// it with another 401 makes Web repeat its startup/logout cycle forever.
+		tg.AuthLogOutRequestTypeID,
 		tg.AuthExportLoginTokenRequestTypeID,
 		tg.AuthImportLoginTokenRequestTypeID,
 		tg.AuthAcceptLoginTokenRequestTypeID,
@@ -32,6 +37,9 @@ func rpcAllowedWithoutAuthorization(id uint32) bool {
 		tg.AuthReportMissingCodeRequestTypeID,
 		tg.AuthResetLoginEmailRequestTypeID,
 		tg.AccountGetPasswordRequestTypeID,
+		// deleteAccount may complete the narrow password_pending login path when
+		// the user forgot 2FA. The handler resolves only that bound identity.
+		tg.AccountDeleteAccountRequestTypeID,
 		// 登录邮箱 setup（emailVerifyPurposeLoginSetup）发生在登录流程中、尚未鉴权，
 		// 故这两个 account.* 方法必须放行 pre-auth；loginChange 分支内部仍校验 userID。
 		tg.AccountSendVerifyEmailCodeRequestTypeID,
@@ -39,6 +47,7 @@ func rpcAllowedWithoutAuthorization(id uint32) bool {
 		tg.HelpGetConfigRequestTypeID,
 		tg.HelpGetNearestDCRequestTypeID,
 		tg.HelpGetInviteTextRequestTypeID,
+		tg.HelpSaveAppLogRequestTypeID,
 		tg.HelpGetAppConfigRequestTypeID,
 		tg.HelpGetCountriesListRequestTypeID,
 		tg.HelpGetTimezonesListRequestTypeID,
@@ -46,7 +55,6 @@ func rpcAllowedWithoutAuthorization(id uint32) bool {
 		tg.HelpGetPeerProfileColorsRequestTypeID,
 		tg.HelpGetPromoDataRequestTypeID,
 		tg.HelpGetTermsOfServiceUpdateRequestTypeID,
-		tg.HelpGetPremiumPromoRequestTypeID,
 		tg.LangpackGetLanguagesRequestTypeID,
 		tg.LangpackGetLanguageRequestTypeID,
 		tg.LangpackGetLangPackRequestTypeID,

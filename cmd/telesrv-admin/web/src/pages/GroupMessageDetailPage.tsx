@@ -56,9 +56,9 @@ export function GroupMessageDetailPage({ channelID, msgID, navigate }: { channel
         <div className="summary-grid">
           <Summary label={t("common.messageId")} value={String(msg.ID)} mono />
           <Summary label={t("messages.channelGroup")} value={String(msg.ChannelID)} mono />
-          <Summary label="发送方昵称" value={senderDisplayName(msg.sender)} />
-          <Summary label="发送方 Username" value={senderUsername(msg.sender)} />
-          <Summary label="From Peer" value={`${msg.FromPeerType}:${msg.FromPeerID}`} mono />
+		  <Summary label="发送方昵称" value={senderDisplayName(msg.sender)} />
+		  <Summary label="发送方 Username" value={senderUsername(msg.sender)} />
+		  <Summary label={t("common.fromPeer")} value={`${msg.FromPeerType}:${msg.FromPeerID}`} mono />
           <Summary label={t("common.views")} value={String(msg.ViewsCount)} />
           <Summary label="页面显示内容" value={messageRecordText(msg.Body, msg.Media)} />
         </div>

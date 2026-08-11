@@ -29,6 +29,9 @@ func inputConstructorInvalidErr() error { return tgerr.New(400, "INPUT_CONSTRUCT
 // langCodeNotSupportedErr 表示请求的语言码没有已导入的语言包。
 func langCodeNotSupportedErr() error { return tgerr.New(400, "LANG_CODE_NOT_SUPPORTED") }
 
+// langPackInvalidErr 表示请求的语言包目录不存在。
+func langPackInvalidErr() error { return tgerr.New(400, "LANG_PACK_INVALID") }
+
 // folderIDInvalidErr 表示客户端传入多个 folder peer 或非法 folder。
 func folderIDInvalidErr() error { return tgerr.New(400, "FOLDER_ID_INVALID") }
 
@@ -79,6 +82,18 @@ func addressInvalidErr() error { return tgerr.New(400, "ADDRESS_INVALID") }
 
 func mediaInvalidErr() error { return tgerr.New(400, "MEDIA_INVALID") }
 
+func richMessageInvalidErr() error { return tgerr.New(400, "RICH_MESSAGE_INVALID") }
+
+func richMessageTooLongErr() error { return tgerr.New(400, "RICH_MESSAGE_TOO_LONG") }
+
+func richMessageDateInvalidErr() error { return tgerr.New(400, "RICH_MESSAGE_DATE_INVALID") }
+
+func richMessageMediaUnsupportedErr() error {
+	return tgerr.New(400, "RICH_MESSAGE_MEDIA_UNSUPPORTED")
+}
+
+func webpageMediaEmptyErr() error { return tgerr.New(400, "WEBPAGE_MEDIA_EMPTY") }
+
 func mediaTypeInvalidErr() error { return tgerr.New(400, "MEDIA_TYPE_INVALID") }
 
 func urlInvalidErr() error { return tgerr.New(400, "URL_INVALID") }
@@ -91,6 +106,10 @@ func fileReferenceInvalidErr() error { return tgerr.New(400, "FILE_REFERENCE_INV
 func locationInvalidErr() error      { return tgerr.New(400, "LOCATION_INVALID") }
 func fileIDInvalidErr() error        { return tgerr.New(400, "FILE_ID_INVALID") }
 func documentInvalidErr() error      { return tgerr.New(400, "DOCUMENT_INVALID") }
+
+// A capacity failure is not a rate limit: FLOOD_WAIT would make clients retry
+// an operation that cannot succeed until an operator adds capacity.
+func storageFullErr() error { return tgerr.New(400, "STORAGE_FULL") }
 
 func mediaEmptyErr() error { return tgerr.New(400, "MEDIA_EMPTY") }
 
@@ -129,13 +148,23 @@ func effectIDInvalidErr() error { return tgerr.New(400, "EFFECT_ID_INVALID") }
 
 func paymentUnsupportedErr() error { return tgerr.New(406, "PAYMENT_UNSUPPORTED") }
 
+func allowPaymentRequiredErr(stars int64) error {
+	return tgerr.New(403, fmt.Sprintf("ALLOW_PAYMENT_REQUIRED_%d", stars))
+}
+
 func balanceTooLowErr() error { return tgerr.New(400, "BALANCE_TOO_LOW") }
 
 func starsAmountInvalidErr() error { return tgerr.New(400, "STARS_AMOUNT_INVALID") }
 
+func subscriptionIDInvalidErr() error { return tgerr.New(400, "SUBSCRIPTION_ID_INVALID") }
+
 func starsFormAmountMismatchErr() error { return tgerr.New(406, "STARS_FORM_AMOUNT_MISMATCH") }
 
 func formIDEmptyErr() error { return tgerr.New(400, "FORM_ID_EMPTY") }
+
+func formExpiredErr() error { return tgerr.New(400, "FORM_EXPIRED") }
+
+func purposeInvalidErr() error { return tgerr.New(400, "PURPOSE_INVALID") }
 
 func suggestedPostPeerInvalidErr() error { return tgerr.New(400, "SUGGESTED_POST_PEER_INVALID") }
 
@@ -223,8 +252,6 @@ func authTokenExceptionErr() error { return tgerr.New(400, "AUTH_TOKEN_EXCEPTION
 
 func userIDInvalidErr() error { return tgerr.New(400, "USER_ID_INVALID") }
 
-func usersTooFewErr() error { return tgerr.New(400, "USERS_TOO_FEW") }
-
 func firstNameInvalidErr() error { return tgerr.New(400, "FIRSTNAME_INVALID") }
 
 func aboutTooLongErr() error { return tgerr.New(400, "ABOUT_TOO_LONG") }
@@ -276,9 +303,12 @@ func replyMessageIDInvalidErr() error { return tgerr.New(400, "REPLY_MESSAGE_ID_
 
 func chatForwardsRestrictedErr() error { return tgerr.New(400, "CHAT_FORWARDS_RESTRICTED") }
 
+func requestMsgExpiredErr() error { return tgerr.New(400, "REQUEST_MSG_EXPIRED") }
+
 func inputRequestInvalidErr() error { return tgerr.New(400, "INPUT_REQUEST_INVALID") }
 
 func inputRequestTooLongErr() error { return tgerr.New(400, "INPUT_REQUEST_TOO_LONG") }
+func dataTooLongErr() error         { return tgerr.New(400, "DATA_TOO_LONG") }
 
 func inputTextEmptyErr() error            { return tgerr.New(400, "INPUT_TEXT_EMPTY") }
 func inputTextTooLongErr() error          { return tgerr.New(400, "INPUT_TEXT_TOO_LONG") }
@@ -302,6 +332,10 @@ func randomIDEmptyErr() error { return tgerr.New(400, "RANDOM_ID_EMPTY") }
 // randomIDDuplicateErr 表示同一发送者重复使用 random_id，但请求载荷与首次
 // 成功发送不一致。Layer 227 为该错误定义的 code 是 500。
 func randomIDDuplicateErr() error { return tgerr.New(500, "RANDOM_ID_DUPLICATE") }
+
+// secretChatRandomIDDuplicateErr 使用 Telegram messages.requestEncryption 的官方
+// BAD_REQUEST 语义；普通消息历史上使用的 500 映射保持独立，避免扩大改动范围。
+func secretChatRandomIDDuplicateErr() error { return tgerr.New(400, "RANDOM_ID_DUPLICATE") }
 
 // scheduleDateInvalidErr 表示当前阶段不支持定时消息。
 func scheduleDateInvalidErr() error { return tgerr.New(400, "SCHEDULE_DATE_INVALID") }
@@ -365,6 +399,9 @@ func callProtocolFlagsInvalidErr() error {
 
 func userIsBlockedErr() error         { return tgerr.New(400, "USER_IS_BLOCKED") }
 func userPrivacyRestrictedErr() error { return tgerr.New(403, "USER_PRIVACY_RESTRICTED") }
+func chatSendVoicesForbiddenErr() error {
+	return tgerr.New(403, "CHAT_SEND_VOICES_FORBIDDEN")
+}
 
 // signalingDataInvalidErr 表示 phone.sendSignalingData 载荷超限或非法。
 func signalingDataInvalidErr() error { return tgerr.New(400, "DATA_INVALID") }
@@ -456,6 +493,12 @@ func passwordErr(err error) error {
 		return emailNotAllowedErr()
 	case errors.Is(err, domain.ErrEmailCodeInvalid):
 		return emailCodeInvalidErr()
+	case errors.Is(err, domain.ErrRecoveryCodeEmpty):
+		return tgerr.New(400, "CODE_EMPTY")
+	case errors.Is(err, domain.ErrRecoveryCodeInvalid):
+		return tgerr.New(400, "CODE_INVALID")
+	case errors.Is(err, domain.ErrPasswordRecoveryExpired):
+		return tgerr.New(400, "PASSWORD_RECOVERY_EXPIRED")
 	case errors.Is(err, domain.ErrPasswordRecoveryNA):
 		return passwordRecoveryNAErr()
 	default:
