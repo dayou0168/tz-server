@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(tr -d '\r\n' < VERSION)"
-          test "${version}" = "1.0.7"
+          test "${version}" = "1.0.8"
           if [[ "${GITHUB_REF_TYPE}" = "tag" ]]; then
             test "${GITHUB_REF_NAME}" = "v${version}"
           fi
@@ -77,8 +77,8 @@ jobs:
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export TREE_STATE=clean
           scripts/release/build-linux-amd64.sh "${RUNNER_TEMP}/tz-release-rebuild" >/dev/null
-          cmp "${RUNNER_TEMP}/tz-release/tz-server-1.0.7-linux-amd64.tar.gz" \
-              "${RUNNER_TEMP}/tz-release-rebuild/tz-server-1.0.7-linux-amd64.tar.gz"
+          cmp "${RUNNER_TEMP}/tz-release/tz-server-1.0.8-linux-amd64.tar.gz" \
+              "${RUNNER_TEMP}/tz-release-rebuild/tz-server-1.0.8-linux-amd64.tar.gz"
 
       - name: Preserve self-hosted candidate assets
         if: github.ref_type != 'tag' && vars.TZ_RELEASE_ARTIFACT_DIR != ''
@@ -96,7 +96,7 @@ jobs:
         if: github.ref_type != 'tag'
         continue-on-error: true
         with:
-          name: tz-server-1.0.7-linux-amd64
+          name: tz-server-1.0.8-linux-amd64
           path: ${{ runner.temp }}/tz-release/*
           if-no-files-found: error
           retention-days: 30

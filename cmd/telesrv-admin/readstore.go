@@ -421,30 +421,31 @@ type ChannelDetail struct {
 }
 
 type StarGiftRow struct {
-	GiftID        int64 `json:"GiftID,string"`
-	RevisionID    int64 `json:"RevisionID,string"`
-	Revision      int
-	Title         string
-	Stars         int64 `json:"Stars,string"`
-	ConvertStars  int64 `json:"ConvertStars,string"`
-	Enabled       bool
-	SortOrder     int
-	DocumentID    int64 `json:"DocumentID,string"`
-	SourceName    string
-	SourceFormat  string
-	AnimationSHA  string
-	AnimationSize int64 `json:"AnimationSize,string"`
-	Width         int
-	Height        int
-	FrameRate     float64
-	ReceivedCount int64 `json:"ReceivedCount,string"`
-	CreatedBy     string
-	UpdatedAt     time.Time
+	GiftID         int64 `json:"GiftID,string"`
+	OfficialGiftID int64 `json:"OfficialGiftID,string"`
+	RevisionID     int64 `json:"RevisionID,string"`
+	Revision       int
+	Title          string
+	Stars          int64 `json:"Stars,string"`
+	ConvertStars   int64 `json:"ConvertStars,string"`
+	Enabled        bool
+	SortOrder      int
+	DocumentID     int64 `json:"DocumentID,string"`
+	SourceName     string
+	SourceFormat   string
+	AnimationSHA   string
+	AnimationSize  int64 `json:"AnimationSize,string"`
+	Width          int
+	Height         int
+	FrameRate      float64
+	ReceivedCount  int64 `json:"ReceivedCount,string"`
+	CreatedBy      string
+	UpdatedAt      time.Time
 }
 
 func (s *readStore) ListStarGifts(ctx context.Context) ([]StarGiftRow, error) {
 	rows, err := s.pool.Query(ctx, `
-SELECT c.gift_id, r.id, r.revision, r.title, r.stars, r.convert_stars,
+SELECT c.gift_id, COALESCE(r.official_gift_id, 0), r.id, r.revision, r.title, r.stars, r.convert_stars,
        c.enabled, c.sort_order, r.document_id, r.source_name, r.source_format,
        encode(r.animation_sha256, 'hex'), d.size, r.width, r.height, r.frame_rate,
        (SELECT COUNT(*) FROM peer_star_gifts p WHERE p.gift_id = c.gift_id),
@@ -462,7 +463,7 @@ LIMIT $1`, domain.MaxStarGiftCatalogSize)
 	for rows.Next() {
 		var row StarGiftRow
 		if err := rows.Scan(
-			&row.GiftID, &row.RevisionID, &row.Revision, &row.Title, &row.Stars, &row.ConvertStars,
+			&row.GiftID, &row.OfficialGiftID, &row.RevisionID, &row.Revision, &row.Title, &row.Stars, &row.ConvertStars,
 			&row.Enabled, &row.SortOrder, &row.DocumentID, &row.SourceName, &row.SourceFormat,
 			&row.AnimationSHA, &row.AnimationSize, &row.Width, &row.Height, &row.FrameRate,
 			&row.ReceivedCount, &row.CreatedBy, &row.UpdatedAt,
