@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"telesrv/internal/branding"
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
 	"telesrv/internal/store/memory"
@@ -232,6 +233,51 @@ func TestServiceRebrandsEveryLanguagePackProjection(t *testing.T) {
 	}
 	if len(languages) != 1 || languages[0].Name != "Telesrv English" || languages[0].NativeName != "Telesrv English" || languages[0].TranslationsURL != "https://chat.example/root/en" {
 		t.Fatalf("languages = %+v, want branded metadata", languages)
+	}
+}
+
+func TestCustomBrandingForcesCachedClientsToRefresh(t *testing.T) {
+	previous := branding.Current()
+	t.Cleanup(func() { _ = branding.Configure(previous) })
+	cfg := previous
+	cfg.ProductName = "TZ"
+	cfg.ProductUsername = "tzapp"
+	cfg.DesktopAppName = "TZ Desktop"
+	cfg.AndroidAppName = "TZ Android"
+	cfg.IOSAppName = "TZ iOS"
+	cfg.MacOSAppName = "TZ macOS"
+	cfg.WebAAppName = "TZ Web A"
+	cfg.WebKAppName = "TZ Web K"
+	cfg.PremiumName = "TZ Premium"
+	cfg.StarsName = "TZ Stars"
+	cfg.PublicBaseURL = "https://tg.example.test"
+	if err := branding.Configure(cfg); err != nil {
+		t.Fatalf("configure TZ branding: %v", err)
+	}
+
+	ctx := context.Background()
+	packs := memory.NewLangPackStore()
+	if err := packs.UpsertPack(ctx, domain.LangPack{
+		LangPack: "ios", LangCode: "en", Version: 10,
+		Strings: []domain.LangPackString{{Key: "AppName", Value: "Telegram"}},
+	}); err != nil {
+		t.Fatalf("seed iOS pack: %v", err)
+	}
+	svc := NewService(packs)
+
+	// Version 10 is what an already-installed client cached before the server
+	// received its TZ branding configuration. The synthetic revision must make
+	// that client receive the newly projected value instead of NotModified.
+	diff, err := svc.GetDifference(ctx, "ios", "en", 10)
+	if err != nil {
+		t.Fatalf("get branded difference: %v", err)
+	}
+	if diff.Version != 10+clientLangPackBrandingRevision || stringValue(diff.Strings, "AppName") != "TZ" {
+		t.Fatalf("branded difference = %+v, want version bump and TZ", diff)
+	}
+	notModified, err := svc.GetDifference(ctx, "ios", "en", diff.Version)
+	if err != nil || len(notModified.Strings) != 0 {
+		t.Fatalf("current branded difference = %+v, %v, want not modified", notModified, err)
 	}
 }
 

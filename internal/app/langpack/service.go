@@ -12,7 +12,14 @@ import (
 	"telesrv/internal/store"
 )
 
-const clientLangPackCompatibilityRevision = 1
+const (
+	clientLangPackCompatibilityRevision = 1
+	// A deployment-specific product identity changes projected string values
+	// without changing the stored upstream pack. Give that projection its own
+	// wire revision so clients which cached the old default Telesrv text fetch a
+	// complete branded difference after an operator switches to TZ.
+	clientLangPackBrandingRevision = 2
+)
 
 // Service 提供客户端语言包查询。
 type Service struct {
@@ -22,6 +29,7 @@ type Service struct {
 	packLoads     singleflight.Group
 	languageLoads singleflight.Group
 	publicBaseURL string
+	brandingRevision int
 }
 
 // Option configures user-visible language-pack projection.
@@ -52,11 +60,16 @@ func NewService(packs store.LangPackStore, opts ...Option) *Service {
 }
 
 func newServiceWithCacheLimits(packs store.LangPackStore, maxBytes int64, maxEntries, languageEntries int) *Service {
+	brandingRevision := 0
+	if branding.Current() != branding.DefaultConfig() {
+		brandingRevision = clientLangPackBrandingRevision
+	}
 	return &Service{
 		packs:         packs,
 		packCache:     newLangPackCache(maxBytes, maxEntries),
 		languageCache: newLanguageListCache(languageEntries),
 		publicBaseURL: branding.PublicBaseURL(),
+		brandingRevision: brandingRevision,
 	}
 }
 
@@ -90,6 +103,7 @@ func (s *Service) GetDifference(ctx context.Context, langPack, langCode string, 
 	if needsPluralCompatibilityRefresh(pack.Strings) {
 		pack.Version += clientLangPackCompatibilityRevision
 	}
+	pack.Version += s.brandingRevision
 	pack.FromVersion = fromVersion
 	if pack.Version <= fromVersion {
 		pack.Strings = nil
