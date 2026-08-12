@@ -94,7 +94,7 @@ func TestConfigureInstallsCompleteBrandSnapshot(t *testing.T) {
 	if got := ClientAppName("android"); got != "Example Droid" {
 		t.Fatalf("ClientAppName(android) = %q", got)
 	}
-	if got := UserVisibleText("Telegram at t.me/example", ""); got != "Example Chat at links.example.test/example" {
+	if got := UserVisibleText("Telegram and Telesrv at t.me/example", ""); got != "Example Chat and Example Chat at links.example.test/example" {
 		t.Fatalf("UserVisibleText() = %q", got)
 	}
 }

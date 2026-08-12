@@ -259,7 +259,10 @@ func TestCustomBrandingForcesCachedClientsToRefresh(t *testing.T) {
 	packs := memory.NewLangPackStore()
 	if err := packs.UpsertPack(ctx, domain.LangPack{
 		LangPack: "ios", LangCode: "en", Version: 10,
-		Strings: []domain.LangPackString{{Key: "AppName", Value: "Telegram"}},
+		Strings: []domain.LangPackString{
+			{Key: "AppName", Value: "Telesrv"},
+			{Key: "LegacyCopy", Value: "Continue using Telesrv on this device"},
+		},
 	}); err != nil {
 		t.Fatalf("seed iOS pack: %v", err)
 	}
@@ -272,7 +275,9 @@ func TestCustomBrandingForcesCachedClientsToRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get branded difference: %v", err)
 	}
-	if diff.Version != 10+clientLangPackBrandingRevision || stringValue(diff.Strings, "AppName") != "TZ" {
+	if diff.Version != 10+clientLangPackBrandingRevision ||
+		stringValue(diff.Strings, "AppName") != "TZ" ||
+		stringValue(diff.Strings, "LegacyCopy") != "Continue using TZ on this device" {
 		t.Fatalf("branded difference = %+v, want version bump and TZ", diff)
 	}
 	notModified, err := svc.GetDifference(ctx, "ios", "en", diff.Version)
