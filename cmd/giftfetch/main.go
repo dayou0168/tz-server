@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -45,6 +46,7 @@ const (
 	maxDocuments       = 50000
 	maxWorkers         = 128
 	floodWaitMargin    = 5 * time.Second
+	documentRetryDelay = 15 * time.Second
 )
 
 type catalogManifest struct {
@@ -226,7 +228,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Hour)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	client := telegram.NewClient(apiID, apiHash, telegram.Options{
 		SessionStorage: &telegram.FileSessionStorage{Path: session},
@@ -440,9 +442,24 @@ func fetchCatalog(ctx context.Context, api *tg.Client, outDir string, maxDocByte
 					}
 				}
 			})
-			dm, err := fetchDocument(downloadCtx, api, dl, outDir, documents[id], maxDocBytes, skipThumbs, allowedMissingThumbs)
-			if err != nil {
-				return err
+			var dm documentManifest
+			for attempt := 1; ; attempt++ {
+				var err error
+				dm, err = fetchDocument(downloadCtx, api, dl, outDir, documents[id], maxDocBytes, skipThumbs, allowedMissingThumbs)
+				if err == nil {
+					break
+				}
+				if !isTransientDocumentError(err) {
+					return err
+				}
+				fmt.Printf("[document retry] document=%d attempt=%d delay=%s error=%v\n", id, attempt, documentRetryDelay, err)
+				timer := time.NewTimer(documentRetryDelay)
+				select {
+				case <-downloadCtx.Done():
+					timer.Stop()
+					return downloadCtx.Err()
+				case <-timer.C:
+				}
 			}
 			documentResults[index] = dm
 			done := completed.Add(1)
@@ -473,6 +490,28 @@ func fetchCatalog(ctx context.Context, api *tg.Client, outDir string, maxDocByte
 	}
 	fmt.Printf("[complete] gifts=%d attribute_sets=%d attributes=%d documents=%d missing_thumbs=%d bytes=%d manifest=%s\n", len(manifest.Gifts), len(manifest.UpgradeAttributeSets), manifest.UpgradeAttributeCount, len(manifest.Documents), manifest.MissingThumbCount, manifest.TotalBytes, filepath.Join(outDir, "manifest.json"))
 	return nil
+}
+
+func isTransientDocumentError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToUpper(err.Error())
+	for _, marker := range []string{
+		"TIMEOUT",
+		"RPC ERROR CODE -503",
+		"RPC_CALL_FAIL",
+		"FLOOD_WAIT",
+		"CONNECTION RESET",
+		"CONNECTION REFUSED",
+		"UNEXPECTED EOF",
+		"TEMPORARILY UNAVAILABLE",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func collectUpgradeableGiftIDs(classes []tg.StarGiftClass) []int64 {
