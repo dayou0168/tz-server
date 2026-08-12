@@ -148,7 +148,8 @@ func UserVisibleClientPlatform(platform string) string {
 var (
 	officialHTTPHostRE = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)*(?:telegram\.(?:org|me|com|dog)|t\.me)([^a-z0-9]|$)`)
 	officialBareHostRE = regexp.MustCompile(`(?i)(?:(?:[a-z0-9-]+\.)*telegram\.(?:org|me|com|dog)|\bt\.me)([^a-z0-9]|$)`)
-	officialBrandRE    = regexp.MustCompile(`(?i)telegram|telesrv|телеграм[\p{L}]*|تيليجرام|تلگرام|텔레그램|טלגרם`)
+	officialBrandRE    = regexp.MustCompile(`(?i)telegram|телеграм[\p{L}]*|تيليجرام|تلگرام|텔레그램|טלגרם`)
+	legacyBrandRE      = regexp.MustCompile(`(?i)telesrv`)
 	technicalIDRE      = regexp.MustCompile(`^[A-Za-z0-9-]+(?:[._][A-Za-z0-9-]+)+$`)
 )
 
@@ -167,7 +168,14 @@ func UserVisibleText(value, publicBaseURL string) string {
 	if technicalIDRE.MatchString(value) {
 		return value
 	}
-	return officialBrandRE.ReplaceAllString(value, ProductName())
+	value = officialBrandRE.ReplaceAllString(value, ProductName())
+	// The original gramsrv packs may already contain the former default
+	// product name. Only rewrite it for custom-branded deployments; with the
+	// default identity this also keeps the public host telesrv.net byte-exact.
+	if !strings.EqualFold(ProductName(), defaultConfig.ProductName) {
+		value = legacyBrandRE.ReplaceAllString(value, ProductName())
+	}
+	return value
 }
 
 func publicDestination(raw string) (string, string) {
