@@ -2,7 +2,7 @@ name: tz-server
 
 services:
   tz-server:
-    image: ghcr.io/dayou0168/tz-server:1.0.7
+    image: ghcr.io/dayou0168/tz-server:1.0.8
     container_name: tz-server
     restart: unless-stopped
     network_mode: host

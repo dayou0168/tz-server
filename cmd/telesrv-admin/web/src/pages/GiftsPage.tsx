@@ -107,6 +107,8 @@ export function GiftsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [importError, setImportError] = useState("");
+  const [bulkSelected, setBulkSelected] = useState<string[]>([]);
+  const [bulkProgress, setBulkProgress] = useState<{ completed: number; total: number; failed: string[] } | null>(null);
 
   async function load() {
     setError("");
@@ -141,6 +143,7 @@ export function GiftsPage() {
       return categoryMatches && (!normalized || gift.source_gift_id.includes(normalized) || gift.title.toLowerCase().includes(normalized));
     });
   }, [officialGifts, officialQuery, officialCategory]);
+  const importedOfficialIDs = useMemo(() => new Set(gifts.map((gift) => gift.OfficialGiftID).filter((id) => id && id !== "0")), [gifts]);
 
   const visibleGifts = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -195,6 +198,80 @@ export function GiftsPage() {
     setPreview(null);
   }
 
+  function toggleBulkGift(id: string) {
+    if (importedOfficialIDs.has(id)) return;
+    setBulkSelected((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+    setBulkProgress(null);
+  }
+
+  function selectVisibleOfficial() {
+    const selectable = visibleOfficial.filter((gift) => !importedOfficialIDs.has(gift.source_gift_id)).map((gift) => gift.source_gift_id);
+    setBulkSelected((current) => Array.from(new Set([...current, ...selectable])));
+    setBulkProgress(null);
+  }
+
+  function bulkOfficialPayload(gift: OfficialStarGiftRow, confirm: boolean, commandID = "") {
+    return {
+      command_id: commandID,
+      reason: reason.trim(),
+      confirm,
+      source_gift_id: gift.source_gift_id,
+      gift_id: "0",
+      title: gift.title || t("gifts.officialUnnamed", { id: gift.source_gift_id }),
+      stars: String(gift.stars),
+      convert_stars: String(gift.convert_stars),
+      enabled,
+      sort_order: 0,
+      include_collectible: gift.can_upgrade,
+      upgrade_stars: String(gift.upgrade_stars),
+      supply_total: gift.availability_total > 0 ? gift.availability_total : Math.max(gift.upgrade_variants, 1),
+      slug_prefix: `official-${gift.source_gift_id}`
+    };
+  }
+
+  async function importSelectedOfficial() {
+    if (!reason.trim()) {
+      setImportError(t("action.reasonRequired"));
+      return;
+    }
+    const selected = officialGifts.filter((gift) => bulkSelected.includes(gift.source_gift_id) && !importedOfficialIDs.has(gift.source_gift_id));
+    if (selected.length === 0) {
+      setImportError(t("gifts.bulkRequired"));
+      return;
+    }
+    setBusy(true);
+    setImportError("");
+    setPreview(null);
+    const failed: string[] = [];
+    setBulkProgress({ completed: 0, total: selected.length, failed: [] });
+    for (let index = 0; index < selected.length; index += 1) {
+      const gift = selected[index];
+      try {
+        const validation = await api.importOfficialGift(bulkOfficialPayload(gift, false));
+        await api.importOfficialGift(bulkOfficialPayload(gift, true, validation.command_id));
+      } catch (err) {
+        // A proxy can lose the confirmation response after the server has
+        // committed the import. Re-read the catalog before marking the item as
+        // failed so retrying the batch cannot create a duplicate official gift.
+        let committed = false;
+        try {
+          const current = (await api.gifts()).Gifts ?? [];
+          committed = current.some((row) => row.OfficialGiftID === gift.source_gift_id);
+        } catch {
+          // Preserve the original import error below.
+        }
+        if (!committed) {
+          failed.push(gift.source_gift_id);
+          setImportError(t("gifts.bulkFailure", { id: gift.source_gift_id, error: errorMessage(err) }));
+        }
+      }
+      setBulkProgress({ completed: index + 1, total: selected.length, failed: [...failed] });
+    }
+    setBulkSelected(failed);
+    await load();
+    setBusy(false);
+  }
+
   async function validateImport() {
     setBusy(true); setImportError(""); setPreview(null);
     try {
@@ -221,7 +298,7 @@ export function GiftsPage() {
   function startImport() {
 	setGiftID("0"); setTitle(""); setStars("50"); setConvertStars("50"); setSortOrder("0");
     setEnabled(true); setReason(""); setFile(null); setPreview(null); setImportError("");
-    setImportSource("official"); setSourceGiftID(""); setOfficialQuery(""); setOfficialCategory("all"); setImportOpen(true);
+    setImportSource("official"); setSourceGiftID(""); setOfficialQuery(""); setOfficialCategory("all"); setBulkSelected([]); setBulkProgress(null); setImportOpen(true);
   }
 
   function startRevision(gift: StarGiftRow) {
@@ -294,6 +371,18 @@ export function GiftsPage() {
                   <label className="searchbox"><Search size={15} /><input value={officialQuery} onChange={(e) => setOfficialQuery(e.target.value)} placeholder={t("gifts.officialSearch")} /></label>
                   <span>{t("gifts.officialResults", { shown: visibleOfficial.length, total: officialGifts.length })}</span>
                 </div>
+                <div className="official-gift-bulk-tools">
+                  <button className="btn compact-btn" type="button" onClick={selectVisibleOfficial} disabled={busy}>{t("gifts.selectFiltered")}</button>
+                  <button className="btn compact-btn" type="button" onClick={() => { setBulkSelected([]); setBulkProgress(null); }} disabled={busy || bulkSelected.length === 0}>{t("gifts.clearSelection")}</button>
+                  <strong>{t("gifts.selectedCount", { count: bulkSelected.length })}</strong>
+                  <button className="btn primary compact-btn" type="button" onClick={() => void importSelectedOfficial()} disabled={busy || bulkSelected.length === 0}>
+                    {busy ? <Loader2 className="spin" size={14} /> : <Upload size={14} />}{t("gifts.importSelected")}
+                  </button>
+                </div>
+                {bulkProgress && <div className="gift-bulk-progress">
+                  <progress max={bulkProgress.total} value={bulkProgress.completed} />
+                  <span>{t("gifts.bulkProgress", { completed: bulkProgress.completed, total: bulkProgress.total, failed: bulkProgress.failed.length })}</span>
+                </div>}
                 <div className="official-gift-categories" role="group" aria-label={t("gifts.officialCategoryLabel")}>
                   {(["all", "upgrade", "craft", "basic"] as const).map((category) => (
                     <button key={category} className={officialCategory === category ? "active" : ""} type="button"
@@ -305,10 +394,13 @@ export function GiftsPage() {
                 <div className="official-gift-list" role="listbox" aria-label={t("gifts.officialSelect")}>
                   {visibleOfficial.map((gift) => {
                     const selected = gift.source_gift_id === sourceGiftID;
-                    return <button key={gift.source_gift_id} className={`official-gift-option ${selected ? "selected" : ""}`}
-                      type="button" role="option" aria-selected={selected} onClick={() => chooseOfficial(gift)}>
+                    const checked = bulkSelected.includes(gift.source_gift_id);
+                    const imported = importedOfficialIDs.has(gift.source_gift_id);
+                    return <div key={gift.source_gift_id} className={`official-gift-option ${selected ? "selected" : ""}`}
+                      role="option" tabIndex={0} aria-selected={selected} onClick={() => chooseOfficial(gift)}
+                      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); chooseOfficial(gift); } }}>
                       <span className="official-gift-option-head">
-                        <strong>{gift.title || t("gifts.officialUnnamed", { id: gift.source_gift_id })}</strong>
+                        <span className="official-gift-option-select"><input type="checkbox" checked={checked || imported} disabled={imported || busy} onClick={(event) => event.stopPropagation()} onChange={() => toggleBulkGift(gift.source_gift_id)} /><strong>{gift.title || t("gifts.officialUnnamed", { id: gift.source_gift_id })}</strong></span>
                         <span className="mono">#{gift.source_gift_id}</span>
                       </span>
                       <span className="official-gift-option-meta">
@@ -316,10 +408,11 @@ export function GiftsPage() {
                         <span>{t("gifts.officialAttributes", { count: officialGiftAttributeCount(gift) })}</span>
                       </span>
                       <span className="official-gift-capabilities">
+                        {imported && <span className="yes">{t("gifts.alreadyImported")}</span>}
                         <span className={gift.can_upgrade ? "yes" : "no"}>{gift.can_upgrade ? t("gifts.canUpgrade") : t("gifts.cannotUpgrade")}</span>
                         <span className={gift.can_craft ? "craft" : "no"}>{gift.can_craft ? t("gifts.canCraft") : t("gifts.cannotCraft")}</span>
                       </span>
-                    </button>;
+                    </div>;
                   })}
                   {visibleOfficial.length === 0 && <div className="official-gift-empty">{t("gifts.officialEmpty")}</div>}
                 </div>

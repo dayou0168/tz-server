@@ -236,6 +236,7 @@ export type OutboxRow = {
 
 export type StarGiftRow = {
   GiftID: string;
+  OfficialGiftID: string;
   RevisionID: string;
   Revision: number;
   Title: string;
