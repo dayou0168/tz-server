@@ -20,9 +20,9 @@ to study, run, and improve.
 `gramsrv` is independent and unofficial. It is not affiliated with, endorsed by,
 or sponsored by Telegram or the official Telegram team.
 
-## Tianze 1.0.6 distribution
+## Tianze 1.0.7 distribution
 
-This server source is the backend half of the private Tianze 1.0.6 release.
+This server source is the backend half of the private Tianze 1.0.7 release.
 The matching Windows desktop source and release workflow live in
 [`dayou0168/tz-desktop`](https://github.com/dayou0168/tz-desktop). Both
 mobile repositories are compatible with this release; the protocol layer remains 228 with exact profiles for layers 225-228.
@@ -30,16 +30,16 @@ mobile repositories are compatible with this release; the protocol layer remains
 The authoritative operator documentation is maintained in Chinese:
 
 - [Chinese overview and quick start](README.zh-CN.md)
-- [1.0.6 changelog](CHANGELOG.md)
+- [1.0.7 changelog](CHANGELOG.md)
 - [Fresh Linux installation](docs/installation.zh-CN.md)
 - [Upgrade and rollback](docs/upgrade-rollback.zh-CN.md)
 - [GitHub Actions and Release assets](docs/release.zh-CN.md)
 - [Administration guide](docs/admin-guide.zh-CN.md)
 - [Takeover guide](docs/TAKEOVER.md) and [current project state](docs/PROJECT_STATE.md)
 
-The 1.0.6 release workflow produces `tz-server-1.0.6-linux-amd64.tar.gz`,
-`gramsrv-official-seed-1.0.6.tar.gz`, and `SHA256SUMS.txt`. Release downloads
-and checksums are published on the `v1.0.6` Release page. The media seed
+The 1.0.7 release workflow produces `tz-server-1.0.7-linux-amd64.tar.gz`,
+`gramsrv-official-seed-1.0.7.tar.gz`, and `SHA256SUMS.txt`. Release downloads
+and checksums are published on the `v1.0.7` Release page. The media seed
 payload is unchanged from 1.0.2 and is revalidated against its locked hash.
 
 ### Installation
