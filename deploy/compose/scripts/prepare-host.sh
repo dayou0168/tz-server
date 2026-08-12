@@ -130,7 +130,7 @@ fi
 [[ "$(sha256sum "${sticker_target}/SHA256SUMS" | awk '{print $1}')" == "${expected_manifest_hash}" ]]
 (cd "${sticker_target}" && sha256sum -c --quiet SHA256SUMS)
 
-for state_dir in blobs maptiles livestream; do
+for state_dir in blobs maptiles livestream official-gifts; do
   if [[ -L "${STATE_ROOT}/${state_dir}" ]]; then
     echo "Refusing to use symlinked state directory: ${STATE_ROOT}/${state_dir}" >&2
     exit 1

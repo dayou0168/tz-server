@@ -24,7 +24,8 @@ esac
 install -d -m 0755 "${data_dir}"
 install -d -o 0 -g 10001 -m 0750 "${secrets_dir}"
 install -d -o 10001 -g 10001 -m 0750 \
-  "${data_dir}/blobs" "${data_dir}/maptiles" "${data_dir}/livestream"
+  "${data_dir}/blobs" "${data_dir}/maptiles" "${data_dir}/livestream" \
+  "${data_dir}/official-gifts"
 install -d -o postgres -g postgres -m 0700 "${postgres_dir}"
 install -d -o redis -g redis -m 0750 "${redis_dir}"
 
@@ -137,6 +138,7 @@ export TELESRV_PASSKEY_RP_ID="${SERVER_NAME}"
 export TELESRV_REGISTRATION_MODE=precreated_only
 export TELESRV_LANGPACK_SEED_DIR=/opt/gramsrv/data/langpack
 export TELESRV_STICKER_SEED_DIR=/opt/gramsrv/data/sticker-seed
+export TELESRV_OFFICIAL_GIFTS_DIR="${data_dir}/official-gifts"
 export TELESRV_BLOB_DIR="${data_dir}/blobs"
 export TELESRV_MAPTILE_CACHE_DIR="${data_dir}/maptiles"
 export TELESRV_SFU_ENABLE=true

@@ -27,6 +27,7 @@ import (
 
 	"github.com/iamxvbaba/td/bin"
 	"github.com/iamxvbaba/td/telegram"
+	"github.com/iamxvbaba/td/telegram/auth"
 	"github.com/iamxvbaba/td/telegram/downloader"
 	"github.com/iamxvbaba/td/tg"
 	"golang.org/x/sync/errgroup"
@@ -188,19 +189,27 @@ type addDocumentFunc func(tg.DocumentClass, string) (*tg.Document, error)
 
 func main() {
 	outDir := flag.String("out", "", "output directory")
+	sendCode := flag.Bool("send-code", false, "send a Telegram login code to PHONE and print CODE_HASH")
 	maxDocBytes := flag.Int64("max-document-bytes", defaultMaxDocBytes, "maximum bytes accepted for one document or thumbnail")
 	skipThumbs := flag.Bool("skip-thumbs", false, "download main documents only")
 	workers := flag.Int("workers", defaultWorkers, "concurrent document downloads")
 	reuseMetadata := flag.Bool("reuse-metadata", false, "reuse and strictly decode catalog.tl plus upgrade-attributes/*.tl instead of refetching metadata")
 	allowedMissingThumbsRaw := flag.String("allow-missing-thumb", "", "comma-separated document_id:photo|video:type entries that may be recorded as explicitly missing after a failed download")
 	flag.Parse()
-	if strings.TrimSpace(*outDir) == "" {
-		fmt.Fprintln(os.Stderr, "usage: SESSION=/path/to/session giftfetch -out <directory>")
-		os.Exit(2)
-	}
 	session := strings.TrimSpace(os.Getenv("SESSION"))
 	if session == "" {
 		fmt.Fprintln(os.Stderr, "ERROR: SESSION is required")
+		os.Exit(2)
+	}
+	if *sendCode {
+		if err := sendLoginCode(session); err != nil {
+			fmt.Fprintln(os.Stderr, "ERROR:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if strings.TrimSpace(*outDir) == "" {
+		fmt.Fprintln(os.Stderr, "usage: SESSION=/path/to/session giftfetch -out <directory>")
 		os.Exit(2)
 	}
 	if *maxDocBytes <= 0 || *maxDocBytes > 256<<20 {
@@ -223,12 +232,8 @@ func main() {
 		SessionStorage: &telegram.FileSessionStorage{Path: session},
 	})
 	if err := client.Run(ctx, func(ctx context.Context) error {
-		status, err := client.Auth().Status(ctx)
-		if err != nil {
-			return fmt.Errorf("auth status: %w", err)
-		}
-		if !status.Authorized {
-			return errors.New("SESSION is not authorized")
+		if err := ensureAuthorized(ctx, client); err != nil {
+			return err
 		}
 		fmt.Println("[session authorized]")
 		return fetchCatalog(ctx, client.API(), *outDir, *maxDocBytes, *skipThumbs, *workers, *reuseMetadata, allowedMissingThumbs)
@@ -236,6 +241,59 @@ func main() {
 		fmt.Fprintln(os.Stderr, "ERROR:", err)
 		os.Exit(1)
 	}
+}
+
+func sendLoginCode(session string) error {
+	phone := strings.TrimSpace(os.Getenv("PHONE"))
+	if phone == "" {
+		return errors.New("PHONE is required with -send-code")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	client := telegram.NewClient(apiID, apiHash, telegram.Options{
+		SessionStorage: &telegram.FileSessionStorage{Path: session},
+	})
+	return client.Run(ctx, func(ctx context.Context) error {
+		sent, err := client.Auth().SendCode(ctx, phone, auth.SendCodeOptions{})
+		if err != nil {
+			return fmt.Errorf("send login code: %w", err)
+		}
+		value, ok := sent.(*tg.AuthSentCode)
+		if !ok {
+			return fmt.Errorf("unexpected send-code response %T", sent)
+		}
+		fmt.Println("CODE_HASH=" + value.PhoneCodeHash)
+		return nil
+	})
+}
+
+func ensureAuthorized(ctx context.Context, client *telegram.Client) error {
+	status, err := client.Auth().Status(ctx)
+	if err != nil {
+		return fmt.Errorf("auth status: %w", err)
+	}
+	if status.Authorized {
+		return nil
+	}
+	phone := strings.TrimSpace(os.Getenv("PHONE"))
+	code := strings.TrimSpace(os.Getenv("CODE"))
+	codeHash := strings.TrimSpace(os.Getenv("CODE_HASH"))
+	if phone == "" || code == "" || codeHash == "" {
+		return errors.New("SESSION is not authorized; PHONE, CODE and CODE_HASH are required")
+	}
+	if _, err := client.Auth().SignIn(ctx, phone, code, codeHash); err != nil {
+		if !errors.Is(err, auth.ErrPasswordAuthNeeded) {
+			return fmt.Errorf("sign in: %w", err)
+		}
+		password := os.Getenv("PASSWORD")
+		if strings.TrimSpace(password) == "" {
+			return errors.New("Telegram two-step verification is enabled; PASSWORD is required")
+		}
+		if _, err := client.Auth().Password(ctx, password); err != nil {
+			return fmt.Errorf("two-step verification: %w", err)
+		}
+	}
+	return nil
 }
 
 func fetchCatalog(ctx context.Context, api *tg.Client, outDir string, maxDocBytes int64, skipThumbs bool, workers int, reuseMetadata bool, allowedMissingThumbs map[string]struct{}) error {

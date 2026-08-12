@@ -25,7 +25,11 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
       -mod=readonly -trimpath -buildvcs=false \
       -ldflags="-s -w -X main.version=${TZ_VERSION} -X main.gitCommit=${TZ_COMMIT} -X main.buildTime=${TZ_BUILD_TIME}" \
-      -o /out/telesrv-admin ./cmd/telesrv-admin
+      -o /out/telesrv-admin ./cmd/telesrv-admin && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+      -mod=readonly -trimpath -buildvcs=false \
+      -ldflags="-s -w" \
+      -o /out/giftfetch ./cmd/giftfetch
 
 FROM debian:bookworm-slim AS production
 ARG TZ_VERSION=dev
@@ -47,11 +51,11 @@ RUN apt-get update && \
       /var/lib/gramsrv/sticker-seed
 
 WORKDIR /opt/gramsrv
-COPY --from=builder --chown=0:0 /out/telesrv /out/telesrv-admin /opt/gramsrv/bin/
+COPY --from=builder --chown=0:0 /out/telesrv /out/telesrv-admin /out/giftfetch /opt/gramsrv/bin/
 COPY --chown=0:0 data/langpack /opt/gramsrv/data/langpack
 COPY --chown=0:0 VERSION LICENSE /opt/gramsrv/
 COPY --chown=0:0 deploy/compose/container-entrypoint.sh /usr/local/bin/tz-entrypoint
-RUN chmod 0755 /opt/gramsrv/bin/telesrv /opt/gramsrv/bin/telesrv-admin /usr/local/bin/tz-entrypoint
+RUN chmod 0755 /opt/gramsrv/bin/telesrv /opt/gramsrv/bin/telesrv-admin /opt/gramsrv/bin/giftfetch /usr/local/bin/tz-entrypoint
 
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/tz-entrypoint"]

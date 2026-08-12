@@ -26,6 +26,7 @@ x-app-environment: &app-environment
   TELESRV_REGISTRATION_MODE: ${TZ_REGISTRATION_MODE:-precreated_only}
   TELESRV_LANGPACK_SEED_DIR: /opt/gramsrv/data/langpack
   TELESRV_STICKER_SEED_DIR: /var/lib/gramsrv/sticker-seed
+  TELESRV_OFFICIAL_GIFTS_DIR: /var/lib/gramsrv/official-gifts
   TELESRV_BLOB_DIR: /var/lib/gramsrv/blobs
   TELESRV_MAPTILE_CACHE_DIR: /var/lib/gramsrv/maptiles
   TELESRV_SFU_ENABLE: ${TZ_SFU_ENABLE:-true}
@@ -115,6 +116,7 @@ services:
       - ./state/maptiles:/var/lib/gramsrv/maptiles
       - ./state/livestream:/var/lib/gramsrv/livestream
       - ./state/sticker-seed:/var/lib/gramsrv/sticker-seed:ro
+      - ./state/official-gifts:/var/lib/gramsrv/official-gifts:ro
     depends_on:
       postgres:
         condition: service_healthy
