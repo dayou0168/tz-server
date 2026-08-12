@@ -14,7 +14,7 @@ firebase_target="${secrets_dir}/firebase-service-account.json"
 : "${PUBLIC_HOST:=${SERVER_NAME}}"
 : "${PUBLIC_APP_SCHEME:=tz}"
 : "${PUBLIC_APP_NAME:=TZ}"
-: "${BRAND_PRODUCT_USERNAME:=tz}"
+: "${BRAND_PRODUCT_USERNAME:=tianze}"
 : "${ADVERTISE_IP:=107.148.229.136}"
 : "${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}"
 
