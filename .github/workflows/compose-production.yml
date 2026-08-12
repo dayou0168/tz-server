@@ -35,6 +35,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Test branding and collectible protocol regressions
+        run: go test ./internal/branding ./internal/app/langpack ./internal/app/userprojection ./internal/rpc
       - name: Verify Compose contract
         run: scripts/verify-compose-deployment.sh
       - name: Build production image
