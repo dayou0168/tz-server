@@ -34,10 +34,11 @@ func (r *Router) registerFragment(d *tlprofile.Dispatcher) {
 
 // onFragmentGetCollectibleInfo answers fragment.getCollectibleInfo.
 //
-// Only inputCollectibleUsername is answerable here: this server has no
-// collectible-phone registry. The method exposes only assets visible to the
-// caller: their own inactive collectible, a collectible attached to a channel
-// they own, or anybody's active collectible.
+// Both collectible usernames and +888 collectible phone numbers are
+// answerable. The method exposes only assets visible to the caller: their own
+// inactive username, a username attached to a channel they own, anybody's
+// active username, or a phone number that survives the normal user privacy
+// projection for this viewer.
 func (r *Router) onFragmentGetCollectibleInfo(ctx context.Context, req *tg.FragmentGetCollectibleInfoRequest) (*tg.FragmentCollectibleInfo, error) {
 	if req == nil {
 		return nil, collectibleInvalidErr()

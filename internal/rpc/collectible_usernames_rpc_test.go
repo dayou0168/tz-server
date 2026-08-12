@@ -847,7 +847,7 @@ func TestFragmentGetCollectibleInfoRPC(t *testing.T) {
 	}); !tgerr.Is(err, "COLLECTIBLE_INVALID") {
 		t.Fatalf("malformed username err = %v, want COLLECTIBLE_INVALID", err)
 	}
-	// Collectible phones do not exist in this server.
+	// A regular phone number is not a collectible phone.
 	if _, err := f.router.onFragmentGetCollectibleInfo(ctx, &tg.FragmentGetCollectibleInfoRequest{
 		Collectible: &tg.InputCollectiblePhone{Phone: "15550002001"},
 	}); !tgerr.Is(err, "COLLECTIBLE_NOT_FOUND") {

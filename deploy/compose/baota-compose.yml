@@ -11,6 +11,7 @@ services:
       PUBLIC_HOST: "tg.tianze8.cc"
       PUBLIC_APP_SCHEME: "tz"
       PUBLIC_APP_NAME: "TZ"
+      BRAND_PRODUCT_USERNAME: "tz"
       ADVERTISE_IP: "107.148.229.136"
       FIREBASE_PROJECT_ID: "tz-tg-bf8ac"
       ADMIN_PASSWORD: "替换为管理后台密码"
