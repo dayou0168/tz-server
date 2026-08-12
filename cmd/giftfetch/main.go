@@ -398,13 +398,36 @@ func fetchCatalog(ctx context.Context, api *tg.Client, outDir string, maxDocByte
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	// Put documents that are not already present at the front of the queue.
+	// A resumed fetch can therefore continue network work immediately instead
+	// of reading and hashing thousands of completed artifacts before it reaches
+	// the first missing document. Existing artifacts are still processed later
+	// so the final manifest remains complete and deterministic.
+	indexByID := make(map[int64]int, len(ids))
+	pendingIDs := make([]int64, 0, len(ids))
+	existingIDs := make([]int64, 0, len(ids))
+	for index, id := range ids {
+		indexByID[id] = index
+		doc := documents[id].document
+		fileName, _ := documentNames(doc)
+		ext := documentExtension(fileName, doc.MimeType)
+		path := filepath.Join(outDir, "documents", fmt.Sprintf("%d%s", doc.ID, ext))
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().IsRegular() && info.Size() == doc.Size {
+			existingIDs = append(existingIDs, id)
+		} else {
+			pendingIDs = append(pendingIDs, id)
+		}
+	}
+	workIDs := append(pendingIDs, existingIDs...)
 	fmt.Printf("[documents discovered] count=%d workers=%d\n", len(ids), workers)
+	fmt.Printf("[resume scan] existing=%d pending=%d (pending documents are processed first)\n", len(existingIDs), len(pendingIDs))
 	documentResults := make([]documentManifest, len(ids))
 	group, downloadCtx := errgroup.WithContext(ctx)
 	group.SetLimit(workers)
 	var completed atomic.Int64
-	for index, id := range ids {
-		index, id := index, id
+	for _, id := range workIDs {
+		index, id := indexByID[id], id
 		group.Go(func() error {
 			dl := downloader.NewDownloader().WithRetryHandler(func(event downloader.RetryEvent) {
 				fmt.Printf("[download retry] document=%d operation=%s attempt=%d error=%v\n", id, event.Operation, event.Attempt, event.Err)
