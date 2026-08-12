@@ -62,7 +62,7 @@ jobs:
           go test ./cmd/telesrv ./cmd/telesrv-admin ./internal/config ./internal/store/postgres ./internal/app/files
           npm --prefix cmd/telesrv-admin/web ci
           npm --prefix cmd/telesrv-admin/web test
-          go test ./internal/store/postgres -run '^TestReleaseMigrationsReach0175$' -count=1 -v
+          go test ./internal/store/postgres -run '^TestReleaseMigrationsReach0180$' -count=1 -v
 
       - name: Build reproducible release assets
         shell: bash

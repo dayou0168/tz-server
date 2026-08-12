@@ -12,7 +12,7 @@
 | 默认分支 | `main` |
 | 远端 commit | `a4072ec72e467307c0ae6e175df2b7f251fc6096` |
 | commit subject | `ci: preserve candidates when artifact quota is full` |
-| 最新 migration | `0179_admin_export_xlsx` |
+| 最新 migration | `0180_mobile_push_devices` |
 | GitHub Actions | `release-linux-amd64.yml` tag run [29913581409](https://github.com/dayou0168/tz-server/actions/runs/29913581409) 成功 |
 | GitHub Releases | [`v1.0.2`](https://github.com/dayou0168/tz-server/releases/tag/v1.0.2) 已发布 |
 
