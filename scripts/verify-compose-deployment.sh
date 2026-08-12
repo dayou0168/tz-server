@@ -39,7 +39,7 @@ grep -Fq 'network_mode: host' "${baota_source}"
 grep -Fq 'PUBLIC_HOST: "tg.tianze8.cc"' "${baota_source}"
 grep -Fq 'PUBLIC_APP_SCHEME: "tz"' "${baota_source}"
 grep -Fq 'PUBLIC_APP_NAME: "TZ"' "${baota_source}"
-grep -Fq 'BRAND_PRODUCT_USERNAME: "tz"' "${baota_source}"
+grep -Fq 'BRAND_PRODUCT_USERNAME: "tianze"' "${baota_source}"
 grep -Fq 'ADMIN_PASSWORD: "替换为管理后台密码"' "${baota_source}"
 grep -Fq 'tz_server_data:/var/lib/tz-server' "${baota_source}"
 test "$(grep -c '^    image:' "${baota_source}")" -eq 1
