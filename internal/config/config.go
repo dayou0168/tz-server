@@ -335,6 +335,12 @@ type Config struct {
 	OutboxPoisonCleanupInterval time.Duration
 	// OutboundPushTimeout 是 best-effort updates 推送等待 outbound 队列接受的最长时间。
 	OutboundPushTimeout time.Duration
+	// Firebase enables Android background sync nudges. Credentials remain
+	// file-backed and are never accepted inline through environment variables.
+	FirebaseProjectID       string
+	FirebaseCredentialsFile string
+	FirebaseWorkers         int
+	FirebaseQueueSize       int
 	// SendRateLimit 是账号级发送窗口内允许的消息条数；<=0 表示关闭发送限流。
 	SendRateLimit int
 	// SendRateWindow 是发送限流窗口。
@@ -863,6 +869,10 @@ func Load() (Config, error) {
 			"TELESRV_OUTBOX_POISON_CLEANUP_INTERVAL", 15*time.Second,
 		),
 		OutboundPushTimeout:    envDurationOr("TELESRV_OUTBOUND_PUSH_TIMEOUT", 200*time.Millisecond),
+		FirebaseProjectID:       strings.TrimSpace(envAllowEmptyOr("TELESRV_FIREBASE_PROJECT_ID", "")),
+		FirebaseCredentialsFile: strings.TrimSpace(envAllowEmptyOr("TELESRV_FIREBASE_CREDENTIALS_FILE", "")),
+		FirebaseWorkers:         envIntOr("TELESRV_FIREBASE_WORKERS", 2),
+		FirebaseQueueSize:       envIntOr("TELESRV_FIREBASE_QUEUE_SIZE", 4096),
 		SendRateLimit:          envIntOr("TELESRV_SEND_RATE_LIMIT", 30),
 		SendRateWindow:         envDurationOr("TELESRV_SEND_RATE_WINDOW", time.Minute),
 		CatchupRateLimit:       envIntOr("TELESRV_CATCHUP_RATE_LIMIT", 0),
@@ -1014,6 +1024,12 @@ func Load() (Config, error) {
 	}
 	if cfg.UpdateRequestTimeout <= 0 || cfg.UpdateRequestTimeout > 30*time.Second {
 		return Config{}, fmt.Errorf("TELESRV_UPDATE_REQUEST_TIMEOUT must be greater than zero and at most 30s")
+	}
+	if (cfg.FirebaseProjectID == "") != (cfg.FirebaseCredentialsFile == "") {
+		return Config{}, fmt.Errorf("TELESRV_FIREBASE_PROJECT_ID and TELESRV_FIREBASE_CREDENTIALS_FILE must be configured together")
+	}
+	if cfg.FirebaseWorkers <= 0 || cfg.FirebaseQueueSize <= 0 {
+		return Config{}, fmt.Errorf("TELESRV_FIREBASE_WORKERS and TELESRV_FIREBASE_QUEUE_SIZE must be positive")
 	}
 	return cfg, nil
 }

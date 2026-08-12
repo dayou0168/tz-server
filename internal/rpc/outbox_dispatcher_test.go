@@ -51,7 +51,9 @@ func TestOutboxDispatcherPushesNewMessageAndMarksDelivered(t *testing.T) {
 	}}}
 	sessions := &captureSessions{}
 	metrics := &captureOutboxMetrics{}
-	dispatcher := NewOutboxDispatcher(events, outbox, sessions, zaptest.NewLogger(t), WithOutboxMetrics(metrics))
+	var nudgedUserID int64
+	dispatcher := NewOutboxDispatcher(events, outbox, sessions, zaptest.NewLogger(t), WithOutboxMetrics(metrics),
+		WithOutboxMobilePush(func(userID int64) { nudgedUserID = userID }))
 	dispatcher.DispatchOnce(context.Background())
 
 	if !outbox.delivered || outbox.deliveredUserID != msg.OwnerUserID || outbox.deliveredID != 55 {
@@ -73,6 +75,9 @@ func TestOutboxDispatcherPushesNewMessageAndMarksDelivered(t *testing.T) {
 	}
 	if metrics.claimed != 1 || metrics.delivered != 1 || metrics.failed != 0 {
 		t.Fatalf("metrics = claimed %d delivered %d failed %d, want 1/1/0", metrics.claimed, metrics.delivered, metrics.failed)
+	}
+	if nudgedUserID != msg.OwnerUserID {
+		t.Fatalf("mobile push nudge user = %d, want %d", nudgedUserID, msg.OwnerUserID)
 	}
 }
 

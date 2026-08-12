@@ -519,6 +519,10 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 | `TELESRV_OUTBOX_POISON_RETENTION` | duration / `1m` | terminal failed 投递头的排障保留窗口；durable update 仍可经 difference 恢复。 |
 | `TELESRV_OUTBOX_POISON_CLEANUP_INTERVAL` | duration / `15s` | terminal failed head 清理周期，独立于大表 retention。 |
 | `TELESRV_OUTBOUND_PUSH_TIMEOUT` | duration / `200ms` | best-effort 在线 update 入队最长等待。 |
+| `TELESRV_FIREBASE_PROJECT_ID` | string / 空 | Firebase 项目 ID；与凭据文件同时配置后启用 Android 后台同步通知。 |
+| `TELESRV_FIREBASE_CREDENTIALS_FILE` | path / 空 | Firebase 服务账号 JSON 文件路径。仅从只读文件加载，不接受内联私钥。 |
+| `TELESRV_FIREBASE_WORKERS` | int / `2` | FCM HTTP v1 发送 worker 数。 |
+| `TELESRV_FIREBASE_QUEUE_SIZE` | int / `4096` | 内存中的无内容同步通知队列容量。 |
 | `TELESRV_SEND_RATE_LIMIT` | int / `30` | 单账号每发送窗口允许的消息数；`<=0` 关闭。 |
 | `TELESRV_SEND_RATE_WINDOW` | duration / `1m` | 发送限流窗口。 |
 | `TELESRV_CATCHUP_RATE_LIMIT` | int / `0` | 单用户每窗口 difference/catch-up RPC 数；`<=0` 关闭。 |

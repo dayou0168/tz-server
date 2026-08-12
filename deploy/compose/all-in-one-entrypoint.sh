@@ -7,6 +7,8 @@ postgres_dir="${data_dir}/postgres"
 redis_dir="${data_dir}/redis"
 rsa_source=/config/server_rsa.pem
 rsa_target="${secrets_dir}/server_rsa.pem"
+firebase_source=/config/firebase-service-account.json
+firebase_target="${secrets_dir}/firebase-service-account.json"
 
 : "${SERVER_NAME:=tztg.tianze8.cc}"
 : "${PUBLIC_HOST:=${SERVER_NAME}}"
@@ -57,6 +59,10 @@ chmod 0400 "${rsa_temp}"
 mv -f "${rsa_temp}" "${rsa_target}"
 trap - EXIT
 
+if [[ -s "${firebase_source}" ]]; then
+  install -o 10001 -g 10001 -m 0400 "${firebase_source}" "${firebase_target}"
+fi
+
 openssl rsa -in "${rsa_target}" -RSAPublicKey_out \
   -out "${secrets_dir}/server_rsa.pub" >/dev/null 2>&1
 chown 10001:10001 "${secrets_dir}/server_rsa.pub"
@@ -106,6 +112,14 @@ export TELESRV_LISTEN=0.0.0.0:2398
 export TELESRV_ADVERTISE_IP="${ADVERTISE_IP}"
 export TELESRV_DC=2
 export TELESRV_RSA_KEY="${rsa_target}"
+if [[ -n "${FIREBASE_PROJECT_ID:-}" ]]; then
+  [[ -s "${firebase_target}" ]] || {
+    echo "FIREBASE_PROJECT_ID 已配置，但找不到 ${firebase_source}" >&2
+    exit 1
+  }
+  export TELESRV_FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID}"
+  export TELESRV_FIREBASE_CREDENTIALS_FILE="${firebase_target}"
+fi
 export TELESRV_POSTGRES_DSN="postgres://gramsrv:${postgres_password}@127.0.0.1:15432/gramsrv?sslmode=disable"
 export TELESRV_REDIS_ADDR=127.0.0.1:16379
 export TELESRV_REDIS_PASSWORD="${redis_password}"

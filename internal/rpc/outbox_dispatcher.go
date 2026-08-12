@@ -49,6 +49,7 @@ type OutboxDispatcher struct {
 	maxIdleInterval time.Duration
 	workers         int
 	pushTimeout     time.Duration
+	mobilePush      func(userID int64)
 }
 
 // OutboxOption 调整 OutboxDispatcher 的运行参数。
@@ -112,6 +113,15 @@ func WithOutboxMetrics(m Metrics) OutboxOption {
 		if m != nil {
 			d.metrics = m
 		}
+	}
+}
+
+// WithOutboxMobilePush injects a non-blocking, content-free mobile wake-up
+// callback. It is invoked only after the recipient's durable outbox row has
+// been marked delivered.
+func WithOutboxMobilePush(push func(userID int64)) OutboxOption {
+	return func(d *OutboxDispatcher) {
+		d.mobilePush = push
 	}
 }
 
@@ -405,7 +415,7 @@ func (d *OutboxDispatcher) dispatchBatch(ctx context.Context, items []store.Disp
 			blockedUsers[item.TargetUserID] = struct{}{}
 			continue
 		}
-		ready = append(ready, outboxDispatchReady{item: item})
+		ready = append(ready, outboxDispatchReady{item: item, event: event})
 		requests = append(requests, OutboxUpdateRequest{TargetUserID: item.TargetUserID, Event: event})
 	}
 	builtUpdates := d.buildOutboxUpdates(ctx, requests)
@@ -436,13 +446,26 @@ func (d *OutboxDispatcher) dispatchBatch(ctx context.Context, items []store.Disp
 	if len(delivered) == 0 {
 		return
 	}
+	marked := delivered
 	if err := marker.MarkDeliveredBatch(ctx, delivered); err != nil {
 		// 批量标记失败则逐条标记，避免整批已投递却卡在 dispatching 等租约过期重投。
 		d.log.Warn("mark dispatch delivered batch", zap.Error(err))
+		marked = nil
 		for _, item := range delivered {
 			if markErr := d.outbox.MarkDelivered(ctx, item); markErr != nil {
 				d.log.Warn("mark dispatch delivered", zap.Int64("target_user_id", item.TargetUserID), zap.Int64("outbox_id", item.ID), zap.Error(markErr))
+			} else {
+				marked = append(marked, item)
 			}
+		}
+	}
+	markedIDs := make(map[int64]struct{}, len(marked))
+	for _, item := range marked {
+		markedIDs[item.ID] = struct{}{}
+	}
+	for _, entry := range ready {
+		if _, ok := markedIDs[entry.item.ID]; ok {
+			d.nudgeMobilePush(entry.event)
 		}
 	}
 	per := time.Since(start) / time.Duration(len(delivered))
@@ -453,6 +476,7 @@ func (d *OutboxDispatcher) dispatchBatch(ctx context.Context, items []store.Disp
 
 type outboxDispatchReady struct {
 	item store.DispatchOutboxItem
+	event domain.UpdateEvent
 }
 
 func (d *OutboxDispatcher) dispatchItem(ctx context.Context, item store.DispatchOutboxItem) bool {
@@ -477,6 +501,7 @@ func (d *OutboxDispatcher) dispatchItem(ctx context.Context, item store.Dispatch
 			return false
 		}
 		d.metrics.OutboxDelivered(time.Since(start))
+		d.nudgeMobilePush(events[0])
 		return true
 	}
 	sent, retriable, err := d.pushOutboxUpdate(ctx, item, update)
@@ -499,6 +524,7 @@ func (d *OutboxDispatcher) dispatchItem(ctx context.Context, item store.Dispatch
 		return false
 	}
 	d.metrics.OutboxDelivered(time.Since(start))
+	d.nudgeMobilePush(events[0])
 	d.log.Debug("dispatch outbox delivered",
 		zap.Int64("target_user_id", item.TargetUserID),
 		zap.Int64("outbox_id", item.ID),
@@ -506,6 +532,13 @@ func (d *OutboxDispatcher) dispatchItem(ctx context.Context, item store.Dispatch
 		zap.Int("sessions", sent),
 	)
 	return true
+}
+
+func (d *OutboxDispatcher) nudgeMobilePush(event domain.UpdateEvent) {
+	if d.mobilePush == nil || event.UserID <= 0 || event.Type != domain.UpdateEventNewMessage || event.Message.Out {
+		return
+	}
+	d.mobilePush(event.UserID)
 }
 
 func (d *OutboxDispatcher) buildOutboxUpdate(ctx context.Context, item store.DispatchOutboxItem, event domain.UpdateEvent) *tg.Updates {

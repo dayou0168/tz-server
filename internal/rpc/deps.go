@@ -1059,6 +1059,7 @@ type Deps struct {
 	// store used by the MTProto edge; nil is reserved for isolated router tests.
 	AuthKeySessionLayers    store.AuthKeySessionLayerStore
 	Account                 AccountService
+	PushDevices             store.MobilePushDeviceStore
 	Privacy                 PrivacyService
 	Help                    HelpService
 	AppUpdates              updatecdn.Resolver

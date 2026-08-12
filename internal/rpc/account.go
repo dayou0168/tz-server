@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 	"go.uber.org/zap"
 
 	"github.com/iamxvbaba/td/tlprofile"
@@ -40,10 +41,10 @@ func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
 		return r.onAccountConfirmPhone(ctx, req)
 	})
 	registerRPC[*tg.AccountRegisterDeviceRequest](d, tlprofile.SemanticMethodAccountRegisterDevice, func(ctx context.Context, req *tg.AccountRegisterDeviceRequest) (any, error) {
-		return true, nil
+		return r.onAccountRegisterDevice(ctx, req)
 	})
 	registerRPC[*tg.AccountUnregisterDeviceRequest](d, tlprofile.SemanticMethodAccountUnregisterDevice, func(ctx context.Context, req *tg.AccountUnregisterDeviceRequest) (any, error) {
-		return true, nil
+		return r.onAccountUnregisterDevice(ctx, req)
 	})
 	registerRPC[*tg.AccountUpdateDeviceLockedRequest](d, tlprofile.SemanticMethodAccountUpdateDeviceLocked, func(ctx context.Context, layerRequest *tg.AccountUpdateDeviceLockedRequest) (any, error) {
 		period := layerRequest.
@@ -470,6 +471,60 @@ func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
 			Offline)
 	})
 
+}
+
+func (r *Router) onAccountRegisterDevice(ctx context.Context, req *tg.AccountRegisterDeviceRequest) (bool, error) {
+	if req == nil || strings.TrimSpace(req.Token) == "" {
+		return false, tgerr.New(400, "TOKEN_EMPTY")
+	}
+	if req.TokenType != 2 {
+		return false, tgerr.New(400, "TOKEN_TYPE_INVALID")
+	}
+	if len(req.Token) > 4096 || (len(req.Secret) != 0 && len(req.Secret) != 256) {
+		return false, tgerr.New(400, "TOKEN_INVALID")
+	}
+	userID, authorized, err := r.currentUserID(ctx)
+	if err != nil {
+		return false, internalErr()
+	}
+	if !authorized || userID == 0 {
+		return false, authKeyUnregisteredErr()
+	}
+	if r.deps.PushDevices == nil {
+		return true, nil
+	}
+	if err := r.deps.PushDevices.UpsertMobilePushDevice(ctx, domain.MobilePushDevice{
+		UserID: userID, TokenType: req.TokenType, Token: req.Token,
+		AppSandbox: req.AppSandbox, Secret: append([]byte(nil), req.Secret...),
+	}); err != nil {
+		r.log.Error("register mobile push device", zap.Int64("user_id", userID), zap.Error(err))
+		return false, internalErr()
+	}
+	return true, nil
+}
+
+func (r *Router) onAccountUnregisterDevice(ctx context.Context, req *tg.AccountUnregisterDeviceRequest) (bool, error) {
+	if req == nil || strings.TrimSpace(req.Token) == "" || len(req.Token) > 4096 {
+		return false, tgerr.New(400, "TOKEN_INVALID")
+	}
+	if req.TokenType != 2 {
+		return false, tgerr.New(400, "TOKEN_TYPE_INVALID")
+	}
+	userID, authorized, err := r.currentUserID(ctx)
+	if err != nil {
+		return false, internalErr()
+	}
+	if !authorized || userID == 0 {
+		return false, authKeyUnregisteredErr()
+	}
+	if r.deps.PushDevices == nil {
+		return true, nil
+	}
+	if err := r.deps.PushDevices.DeleteMobilePushDevice(ctx, userID, req.TokenType, req.Token); err != nil {
+		r.log.Error("unregister mobile push device", zap.Int64("user_id", userID), zap.Error(err))
+		return false, internalErr()
+	}
+	return true, nil
 }
 
 func wallpaperReferenceLogFields(method string, input tg.InputWallPaperClass) []zap.Field {

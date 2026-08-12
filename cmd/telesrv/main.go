@@ -69,6 +69,7 @@ import (
 	"telesrv/internal/branding"
 	"telesrv/internal/config"
 	"telesrv/internal/domain"
+	"telesrv/internal/mobilepush"
 	"telesrv/internal/mtprotoedge"
 	obsmetrics "telesrv/internal/observability/metrics"
 	"telesrv/internal/officialgifts"
@@ -694,6 +695,19 @@ func run(logger *zap.Logger) error {
 	updateEventStore := postgres.NewUpdateEventStore(pool, postgres.WithUpdateEventLogger(logger.Named("store").Named("updates")))
 	phoneChangeStore := postgres.NewPhoneChangeStore(pool)
 	collectiblePhoneStore := postgres.NewCollectiblePhoneStore(pool)
+	mobilePushDeviceStore := postgres.NewMobilePushDeviceStore(pool)
+	var mobilePushDispatcher *mobilepush.Dispatcher
+	if cfg.FirebaseProjectID != "" {
+		mobilePushDispatcher, err = mobilepush.NewDispatcher(
+			mobilePushDeviceStore, cfg.FirebaseProjectID, cfg.FirebaseCredentialsFile,
+			cfg.FirebaseWorkers, cfg.FirebaseQueueSize, logger.Named("mobile-push"),
+		)
+		if err != nil {
+			return fmt.Errorf("initialize Firebase mobile push: %w", err)
+		}
+		go mobilePushDispatcher.Run(ctx)
+		logger.Info("Firebase mobile push enabled", zap.String("project_id", cfg.FirebaseProjectID))
+	}
 	readModelVersionStore := storepkg.NewCachedReadModelVersionStore(postgres.NewReadModelVersionStore(pool), 0, 0)
 	dispatchOutboxStore := postgres.NewDispatchOutboxStore(pool, postgres.WithLeaseTimeout(cfg.OutboxLeaseTimeout))
 	bootstrapUpdateStore := postgres.NewBootstrapUpdateJobStore(pool)
@@ -1324,6 +1338,7 @@ func run(logger *zap.Logger) error {
 		ClientTelemetry:      clientTelemetryService,
 		AuthKeySessionLayers: authKeyStore,
 		Account:              accountService,
+		PushDevices:          mobilePushDeviceStore,
 		Privacy:              privacyService,
 		Help: help.NewService(helpStore, helpStore,
 			help.WithMapboxToken(cfg.MapboxToken),
@@ -1519,6 +1534,10 @@ func run(logger *zap.Logger) error {
 	// router 创建后注入。
 	botsService.SetRouterHooks(router)
 	botsService.SetTextDraftPusher(router)
+	var mobilePushNudge func(int64)
+	if mobilePushDispatcher != nil {
+		mobilePushNudge = mobilePushDispatcher.NudgeUser
+	}
 	go rpc.NewOutboxDispatcher(updateEventStore, dispatchOutboxStore, activeSessions, logger.Named("rpc").Named("outbox"),
 		rpc.WithOutboxWorkers(cfg.OutboxWorkers),
 		rpc.WithOutboxBatch(cfg.OutboxBatch),
@@ -1526,6 +1545,7 @@ func run(logger *zap.Logger) error {
 		rpc.WithOutboxPushTimeout(cfg.OutboundPushTimeout),
 		rpc.WithOutboxMetrics(metricRegistry),
 		rpc.WithOutboxUpdateBuilder(router.BuildOutboxUpdates),
+		rpc.WithOutboxMobilePush(mobilePushNudge),
 	).Run(ctx)
 	go rpc.NewBootstrapUpdateDispatcher(router, logger.Named("rpc").Named("bootstrap")).Run(ctx)
 	go rpc.NewScheduledDispatcher(router, logger.Named("rpc").Named("scheduled")).Run(ctx)

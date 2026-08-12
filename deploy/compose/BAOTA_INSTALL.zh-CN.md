@@ -10,6 +10,14 @@
 /www/docker/tz-server/server_rsa.pem
 ```
 
+同时把 Firebase 服务账号私钥保存为：
+
+```text
+/www/docker/tz-server/firebase-service-account.json
+```
+
+两个文件都设置为所有者 `root`、权限 `600`。Firebase 私钥只通过只读挂载进入容器，不要粘贴到 Compose 的环境变量，也不要提交到 GitHub。
+
 权限设置为 `600`。这是现有客户端继续连接所必需的私钥，不能换成新生成的密钥。
 
 ## 2. 粘贴模板
